@@ -1865,7 +1865,10 @@ async function makeOpenBook(p, w, h, d) {
   };
   // ----- Arc-length samples along a leaf, bunched towards the spine where it curves.
   const M = 44, sArr = Array.from({ length: M }, (_, j) => Wl * (j / (M - 1)) ** 1.6);
-  const edgeTex = leafEdgeTexture(leaves, lps, endpaper, { sMm: sArr.map(s => s / MM), lt: leafT / MM, perfect: p.binding === 'perfect' && !hard });
+  // Where each row of the block's head and tail sits in its texture: most of the height given to the
+  // millimetre or two by the spine, where the folds and the glue are.
+  const vRow = sArr.map(s => (s / Wl) ** 0.4);
+  const edgeTex = leafEdgeTexture(leaves, lps, endpaper, { sMm: sArr.map(s => s / MM), vRow, lt: leafT / MM, perfect: p.binding === 'perfect' && !hard });
   const edgeMat = new THREE.MeshStandardMaterial({ map: edgeTex, bumpMap: edgeTex, bumpScale: 0.6, roughness: 0.9 });
 
   // ----- Layout: where the spine and the boards lie with a share f of the block turned over.
@@ -1893,13 +1896,13 @@ async function makeOpenBook(p, w, h, d) {
   // above the board (frame F), then flat to the fore-edge. Written into out (M points, [x, z]).
   const SWELL = 0.07;
   const NG = 28, gx = new Float64Array(NG + 1), gz = new Float64Array(NG + 1), gl = new Float64Array(NG + 1);
-  const rest = (P, T0, F, lvl, out) => {
+  const rest = (P, T0, F, lvl, out, gm = 1) => { // gm: how much more broadly than usual it rounds over
     const rx = P[0] - F.O[0], rz = P[1] - F.O[1];
     const px = rx * F.ex[0] + rz * F.ex[1], pz = rx * F.ez[0] + rz * F.ez[1];
     const tx = T0[0] * F.ex[0] + T0[1] * F.ex[1], tz = T0[0] * F.ez[0] + T0[1] * F.ez[1];
     // A leaf rounds over in one long shoulder, not a bevel and a crease: it arrives level well before
     // it gets there.
-    const rise = lvl - pz, G = 5 * MM + 1.3 * Math.abs(rise), qx = px + G, qz = lvl;
+    const rise = lvl - pz, G = (5 * MM + 1.3 * Math.abs(rise)) * gm, qx = px + G, qz = lvl;
     const ch = Math.hypot(G, rise), m0 = 0.7 * ch, m1 = 1.15 * ch;
     for (let i = 0; i <= NG; i++) {
       const s = i / NG, s2 = s * s, s3 = s2 * s;
@@ -1930,7 +1933,46 @@ async function makeOpenBook(p, w, h, d) {
   // Even the top leaf of a stack leans a little its own way as it leaves the spine, so the two open out
   // from the fold in a U (where, at a signature's middle, the thread shows).
   const SPLAY = 0.3;
+
+  // ----- How the block gives at the opening, by where the opening falls among the signatures (K: the
+  // first leaf on the right). A sewn signature moves as one, held by the thread through its middle fold
+  // and glued along its back:
+  // - Open at a signature's middle, its sheets open right down to the thread, and the gutter is tight.
+  // - Open further out, the sheets outside the opening are opened, and wrap round the closed sheets
+  //   inside it (the bundle), which ride on them, lifted off the spine by their thickness. The glue in
+  //   the outer folds stiffens the gutter: the nearer the signature's edge, the more broadly the pages
+  //   round over into it.
+  // - Open between two signatures, each leans away from the other about its far edge, and the gutter
+  //   opens down to the spine between their backs.
+  // Perfect bound, there are no units: every opening gives alike, stiffly. stiff: 0 (tight) to 1;
+  // lift: how far each leaf's root stands off the spine; lean: how much more it leans to its board.
+  const PART = 0.3; // how far two signatures lean apart, opened between them (radians)
+  const gutters = new Map();
+  const gutterAt = K => {
+    if (gutters.has(K)) return gutters.get(K);
+    const lift = new Float64Array(nb), lean = new Float64Array(nb), text = k => leaves[k]?.j != null;
+    let stiff = 1;
+    if (text(K - 1) && text(K)) {
+      const i = leaves[K].j % lps;
+      if (p.binding === 'perfect' && !hard) stiff = 0.7;
+      else if (i) {
+        const a = Math.min(i, lps - i), k0 = K - i; // a: the sheets opened round the bundle
+        stiff = Math.abs(2 * i / lps - 1) ** 1.3;
+        for (let k = k0 + a; k < k0 + lps - a; k++) lift[k] = a * leafT * 0.9;
+      } else {
+        for (let q = 0; q < lps; q++) {
+          const before = K - lps + q, after = K + q;
+          if (text(before)) { lift[before] = Math.sin(PART) * (q + 0.5) * leafT; lean[before] = 0.08; }
+          if (text(after)) { lift[after] = Math.sin(PART) * (lps - q - 0.5) * leafT; lean[after] = 0.08; }
+        }
+      }
+    }
+    const g = { stiff, lift, lean };
+    gutters.set(K, g);
+    return g;
+  };
   const restR = new Float64Array(M * 2), restL = new Float64Array(M * 2);
+  const lvls = new Float64Array(nb), wgts = new Float64Array(nb), gms = new Float64Array(nb);
 
   // ----- Meshes. The two halves of the block: their head, tail and fore-edge faces, one grid over every
   // leaf, with the faces between leaves of different halves (or a turning one) left out.
@@ -1939,7 +1981,7 @@ async function makeOpenBook(p, w, h, d) {
   const foreBase = nb * M * 2;
   for (let k = 0; k < nb; k++) {
     const u = (k + 0.5) / nb;
-    for (let r = 0; r < 2; r++) for (let j = 0; j < M; j++) { const v = (r * nb + k) * M + j; blockUV[v * 2] = u; blockUV[v * 2 + 1] = j / (M - 1); }
+    for (let r = 0; r < 2; r++) for (let j = 0; j < M; j++) { const v = (r * nb + k) * M + j; blockUV[v * 2] = u; blockUV[v * 2 + 1] = vRow[j]; }
     for (let r = 0; r < 2; r++) { const v = foreBase + k * 2 + r; blockUV[v * 2] = u; blockUV[v * 2 + 1] = 0.95; } // the fore-edge: plain leaves, clear of the folds
   }
   const blockGeo = new THREE.BufferGeometry();
@@ -2187,18 +2229,36 @@ async function makeOpenBook(p, w, h, d) {
     const leftEnd = ti >= 0 ? ti : nLeft; // leaves [0, leftEnd) lie left; ti turns; the rest lie right
     const thLeft = (() => { let a = 0; for (let k = 0; k < leftEnd; k++) a += leaves[k].th; return a; })();
     const thRight = total - thLeft - (ti >= 0 ? leaves[ti].th : 0);
+    // The give at the opening: mid-turn, between the opening before the turn and the one after.
+    const firstRight = ti >= 0 ? ti + 1 : leftEnd;
+    const gA = gutterAt(ti >= 0 ? ti : leftEnd), gB = ti >= 0 ? gutterAt(ti + 1) : gA, gk = ti >= 0 ? ease(tt) : 0;
+    const stiff = gA.stiff + (gB.stiff - gA.stiff) * gk;
+    const liftOf = k => gA.lift[k] + (gB.lift[k] - gA.lift[k]) * gk, leanOf = k => gA.lean[k] + (gB.lean[k] - gA.lean[k]) * gk;
+    const topSplay = 0.12 + 0.38 * stiff; // the top leaves: upright out of a tight gutter, leaning out of a stiff one
+    const rootOf = k => { const P = L.S(leaves[k].u), up = liftOf(k); return [P[0] + L.n[0] * up, P[1] + L.n[1] * up]; };
+    edgeTex.userData.split(ti >= 0 ? (tt < 0.5 ? ti : ti + 1) : leftEnd);
     for (let k = 0; k < nb; k++) {
       if (k === ti) continue;
-      const l = leaves[k], P = L.S(l.u), left = k < leftEnd;
-      const F = left ? FF : FB;
-      let lvl, depth;
+      const l = leaves[k], left = k < leftEnd;
+      let depth;
       // depth: 0 at the top of its stack, 1 against the board, where a leaf sets off along the board
       // rather than straight out of the spine.
-      if (left) { lvl = gap + epT + below + l.th / 2; depth = 1 - below / Math.max(1e-9, thLeft); below += l.th; }
-      else { const after = suffix[k + 1]; lvl = gap + epT + after + l.th / 2; depth = 1 - after / Math.max(1e-9, thRight); }
-      const wgt = SPLAY + (1 - SPLAY) * depth;
+      if (left) { lvls[k] = gap + epT + below + l.th / 2; depth = 1 - below / Math.max(1e-9, thLeft); below += l.th; }
+      else { const after = suffix[k + 1]; lvls[k] = gap + epT + after + l.th / 2; depth = 1 - after / Math.max(1e-9, thRight); }
+      // Near the top of its stack, a leaf follows the give at the opening, less the further down it is.
+      const w = Math.exp(-(left ? leftEnd - 1 - k : k - firstRight) / (0.6 * lps));
+      const sp = SPLAY + (topSplay - SPLAY) * w;
+      wgts[k] = Math.min(0.98, sp + (1 - sp) * depth + leanOf(k));
+      gms[k] = 1 + 0.9 * stiff * w;
+    }
+    // No leaf sets off more upright than the leaves beneath it, or it would pass through them.
+    for (let k = leftEnd - 2; k >= 0; k--) if (k !== ti && k + 1 !== ti) wgts[k] = Math.max(wgts[k], wgts[k + 1]);
+    for (let k = firstRight + 1; k < nb; k++) wgts[k] = Math.max(wgts[k], wgts[k - 1]);
+    for (let k = 0; k < nb; k++) {
+      if (k === ti) continue;
+      const F = k < leftEnd ? FF : FB, wgt = wgts[k];
       const T0 = [L.n[0] * (1 - wgt) + F.ex[0] * wgt, L.n[1] * (1 - wgt) + F.ex[1] * wgt], tl = Math.hypot(...T0) || 1;
-      rest(P, [T0[0] / tl, T0[1] / tl], F, lvl, curves[k]);
+      rest(rootOf(k), [T0[0] / tl, T0[1] / tl], F, lvls[k], curves[k], gms[k]);
     }
 
     // The block's faces.
@@ -2241,10 +2301,10 @@ async function makeOpenBook(p, w, h, d) {
     if (ti >= 0) {
       // Its two rests: on top of the right stack, and on top of the left; between them, each point's
       // direction swings over, the free edge (and the leading corner) first.
-      const l = leaves[ti], P = L.S(l.u);
-      const off = F => { const v = [L.n[0] * (1 - SPLAY) + F.ex[0] * SPLAY, L.n[1] * (1 - SPLAY) + F.ex[1] * SPLAY], q = Math.hypot(...v); return [v[0] / q, v[1] / q]; };
-      rest(P, off(FB), FB, gap + epT + thRight + l.th / 2, restR);
-      rest(P, off(FF), FF, gap + epT + thLeft + l.th / 2, restL);
+      const l = leaves[ti], P = rootOf(ti), sp = topSplay;
+      const off = F => { const v = [L.n[0] * (1 - sp) + F.ex[0] * sp, L.n[1] * (1 - sp) + F.ex[1] * sp], q = Math.hypot(...v); return [v[0] / q, v[1] / q]; };
+      rest(P, off(FB), FB, gap + epT + thRight + l.th / 2, restR, 1 + 0.9 * stiff);
+      rest(P, off(FF), FF, gap + epT + thLeft + l.th / 2, restL, 1 + 0.9 * stiff);
       const pos2 = turning.geo.attributes.position.array, rows = turning.rows;
       const dR = new Float64Array(M - 1), dL = new Float64Array(M - 1), seg = new Float64Array(M - 1);
       let prev = 0;
@@ -2303,84 +2363,129 @@ async function makeOpenBook(p, w, h, d) {
 
 // The edges of the leaves in the open book, as they show at head, tail and fore-edge. U: leaf by leaf,
 // front to back. V: along the leaf from the spine, as the block's rows run (sMm: each row's distance
-// out, in mm), so the spine end can show what the closed book's does (blockEndTexture): each folded
-// sheet one tone, turning round its fold to come back as the other half of the signature, nested
-// inside the sheet outside it, with glue in the notches between signatures. Perfect bound: separate
-// leaves, and a band of glue along the spine. The endpapers in their colour.
-function leafEdgeTexture(leaves, lps, endpaper, { sMm, lt, perfect = false }) {
-  const n = leaves.length, per = Math.max(1, Math.min(8, Math.floor(4096 / n))), CW = n * per, HH = 512, rnd = seeded(41);
+// out, in mm; vRow: where it sits in the texture), so the spine end can show what the closed book's
+// does (blockEndTexture): each folded sheet one tone, turning round its fold to come back as the
+// other half of the signature, nested inside the sheet outside it, with glue in the notches between
+// signatures. Perfect bound: separate leaves, and a band of glue along the spine. The endpapers in
+// their colour.
+// The texture is drawn for where the book is open (tex.userData.split(K), K the first leaf on the
+// right). Opened inside a signature, its sheets outside the opening lie open, one half each side,
+// their folds running across the gap under the sheets still closed inside them (the bundle): so from
+// the head you can count how many sheets in the opening is.
+function leafEdgeTexture(leaves, lps, endpaper, { sMm, vRow, lt, perfect = false }) {
+  const n = leaves.length, per = Math.max(1, Math.min(8, Math.floor(4096 / n))), CW = n * per, HH = 512, half = lps / 2;
   const c = Object.assign(document.createElement('canvas'), { width: CW, height: HH });
   const x = c.getContext('2d');
   const Mx = sMm.length - 1;
   const yOf = s => { // canvas y of a point s mm out from the spine
-    if (s >= sMm[Mx]) return 0;
+    if (s >= sMm[Mx]) return HH * (1 - vRow[Mx]);
     let j = 0;
     while (j < Mx - 1 && sMm[j + 1] < s) j++;
-    return HH * (1 - (j + Math.max(0, (s - sMm[j]) / (sMm[j + 1] - sMm[j]))) / Mx);
+    const f = Math.max(0, (s - sMm[j]) / (sMm[j + 1] - sMm[j]));
+    return HH * (1 - (vRow[j] + (vRow[j + 1] - vRow[j]) * f));
   };
   const paper = v => `rgb(${Math.round(247 * v)},${Math.round(242 * v)},${Math.round(231 * v)})`;
   const sigs = [];
   leaves.forEach((l, k) => { if (!l.ep && l.j % lps === 0) sigs.push(k); });
-  if (perfect) {
-    for (const k0 of sigs) {
-      const base = 0.9 + (rnd() - 0.5) * 0.03;
-      for (let k = k0; k < k0 + lps; k++) { x.fillStyle = paper(base + (rnd() - 0.55) * 0.05); x.fillRect(k * per, 0, per, HH); }
-      if (per > 1) { x.fillStyle = 'rgba(60, 50, 38, 0.12)'; x.fillRect(k0 * per, 0, 1, HH); }
-    }
-    // The glue, worked into the milled edge: a band along the spine with a ragged inner edge.
-    if (sigs.length) {
-      const xa = sigs[0] * per, xb = (sigs[sigs.length - 1] + lps) * per, G = 0.7;
-      x.beginPath(); x.moveTo(xa, HH);
-      for (let px = xa; px <= xb; px += 2) x.lineTo(px, yOf(G * (0.85 + 0.3 * rnd())));
-      x.lineTo(xb, HH); x.closePath();
-      x.fillStyle = 'rgba(241, 240, 235, 0.9)'; x.fill();
-      x.strokeStyle = 'rgba(90, 84, 74, 0.22)'; x.lineWidth = 1; x.stroke();
-    }
-  } else {
-    const half = lps / 2, caps = [];
-    for (const k0 of sigs) {
-      const flat = 0.45 + 0.3 * rnd(), sq = 2.6 + 1.4 * rnd(), mid = (k0 + half) * per;
-      // Sheet i (0 the outermost): leaves k0 + i and k0 + lps - 1 - i, joined round a fold that sits
-      // i leaves in from the spine, rounding over as wide as the sheets it holds.
-      const capOf = i => {
-        const hw = (half - i) * per, sb = i * lt * 0.9 + 0.03, R = flat * (half - i) * lt;
-        const wob = 1 + (rnd() - 0.5) * 0.1;
-        return { hw, sb, R: R * wob, s: X => sb + R * wob * (1 - (1 - Math.min(1, Math.abs(X)) ** sq) ** (1 / sq)) };
-      };
-      const outline = cp => {
-        x.beginPath(); x.moveTo(mid - cp.hw, 0);
-        for (let q = 0; q <= 32; q++) { const X = -1 + 2 * q / 32; x.lineTo(mid + X * cp.hw, yOf(cp.s(X))); }
-        x.lineTo(mid + cp.hw, 0); x.closePath();
-      };
-      for (let i = 0; i < half; i++) {
-        const cp = capOf(i);
-        if (i === 0) caps.push({ mid, ...cp });
-        outline(cp);
-        x.fillStyle = paper(0.9 + (rnd() - 0.55) * 0.07 - (i === 0 ? 0.05 : 0)); x.fill();
-        x.strokeStyle = i === 0 ? 'rgba(60, 50, 38, 0.25)' : 'rgba(60, 50, 38, 0.13)'; x.lineWidth = 1; x.stroke();
+  // Each signature's look, settled once, so it stays put however the book is opened.
+  const rnd = seeded(41);
+  const looks = sigs.map(() => ({
+    flat: 0.45 + 0.3 * rnd(), sq: 2.6 + 1.4 * rnd(), base: 0.9 + (rnd() - 0.5) * 0.03, reach: 0.15 + 0.25 * rnd(),
+    tone: Array.from({ length: lps }, (_, i) => (rnd() - 0.55) * 0.07 - (i === 0 ? 0.05 : 0)),
+    wob: Array.from({ length: lps }, () => 1 + (rnd() - 0.5) * 0.1),
+  }));
+
+  // A sewn signature at leaf k0, with the opening at leaf K. Sheet k (0 the outermost) is leaves k0 + k
+  // and k0 + lps - 1 - k; its fold sits k leaves in from the spine and rounds over as wide as the sheets
+  // it holds. lines(k): its outline as polylines, each from the top of the texture round to the top
+  // again or to the gap; depth(px): how far out the outer sheet's fold is there, for the glue under it.
+  const signature = (k0, L, K) => {
+    const i = K - k0, a = i > 0 && i < lps ? Math.min(i, lps - i) : 0, gap = K * per, mid = (k0 + half) * per;
+    const sb = k => k * lt * 0.9 + 0.03, R = k => L.flat * (half - k) * lt * L.wob[k];
+    const s = (k, X) => sb(k) + R(k) * (1 - (1 - Math.min(1, Math.abs(X)) ** L.sq) ** (1 / L.sq));
+    const xl = k => (k0 + k) * per, xr = k => (k0 + lps - k) * per, hw = k => (half - k) * per;
+    const qL = k => Math.min(hw(k), gap - xl(k)), qR = k => Math.min(hw(k), xr(k) - gap);
+    const lines = k => {
+      if (k >= a) { // closed: a U round the sheets inside it
+        const pts = [[xl(k), 0]];
+        for (let q = 0; q <= 32; q++) { const X = -1 + 2 * q / 32; pts.push([mid + X * hw(k), yOf(s(k, X))]); }
+        pts.push([xr(k), 0]);
+        return [pts];
+      }
+      // Opened: down its front half, round, and flat along the spine to the gap; from the gap, flat
+      // under the bundle and round up its back half.
+      const l = [[xl(k), 0]], r = [[gap, yOf(sb(k))]];
+      for (let q = 0; q <= 16; q++) { const X = -1 + q / 16; l.push([xl(k) + (X + 1) * qL(k), yOf(s(k, X))]); }
+      l.push([gap, yOf(sb(k))]);
+      for (let q = 0; q <= 16; q++) { const X = q / 16; r.push([xr(k) - (1 - X) * qR(k), yOf(s(k, X))]); }
+      r.push([xr(k), 0]);
+      return [l, r];
+    };
+    const depth = px => {
+      if (!a) return s(0, (px - mid) / hw(0));
+      if (px < xl(0) + qL(0)) return s(0, -1 + (px - xl(0)) / qL(0));
+      if (px > xr(0) - qR(0)) return s(0, (px - (xr(0) - qR(0))) / qR(0));
+      return sb(0);
+    };
+    return { lines, depth, mid, hw: hw(0), reach: sb(0) + 0.6 * R(0) + L.reach };
+  };
+
+  const draw = K => {
+    x.clearRect(0, 0, CW, HH);
+    if (perfect) {
+      sigs.forEach((k0, g) => {
+        const L = looks[g];
+        for (let q = 0; q < lps; q++) { x.fillStyle = paper(L.base + L.tone[q] * 0.7); x.fillRect((k0 + q) * per, 0, per, HH); }
+        if (per > 1) { x.fillStyle = 'rgba(60, 50, 38, 0.12)'; x.fillRect(k0 * per, 0, 1, HH); }
+      });
+      // The glue, worked into the milled edge: a band along the spine with a ragged inner edge.
+      if (sigs.length) {
+        const r2 = seeded(97), xa = sigs[0] * per, xb = (sigs[sigs.length - 1] + lps) * per, G = 0.7;
+        x.beginPath(); x.moveTo(xa, HH);
+        for (let px = xa; px <= xb; px += 2) x.lineTo(px, yOf(G * (0.85 + 0.3 * r2())));
+        x.lineTo(xb, HH); x.closePath();
+        x.fillStyle = 'rgba(241, 240, 235, 0.9)'; x.fill();
+        x.strokeStyle = 'rgba(90, 84, 74, 0.22)'; x.lineWidth = 1; x.stroke();
+      }
+    } else {
+      const sh = sigs.map((k0, g) => signature(k0, looks[g], K));
+      sh.forEach((S, g) => {
+        for (let k = 0; k < half; k++) { // outermost first, each inside the last
+          const lines = S.lines(k);
+          x.fillStyle = paper(0.9 + looks[g].tone[k]);
+          for (const pts of lines) {
+            x.beginPath(); pts.forEach(([px, py], q) => q ? x.lineTo(px, py) : x.moveTo(px, py));
+            x.lineTo(pts[pts.length - 1][0], 0); x.closePath(); x.fill();
+          }
+          x.strokeStyle = k === 0 ? 'rgba(60, 50, 38, 0.25)' : 'rgba(60, 50, 38, 0.13)'; x.lineWidth = 1;
+          for (const pts of lines) { x.beginPath(); pts.forEach(([px, py], q) => q ? x.lineTo(px, py) : x.moveTo(px, py)); x.stroke(); }
+        }
+      });
+      // Glue: a skin along the spine, filling the notches between the signatures' folds a good way up.
+      if (sh.length) {
+        const xa = sh[0].mid - sh[0].hw, xb = sh[sh.length - 1].mid + sh[sh.length - 1].hw;
+        const top = px => {
+          let g = 0;
+          while (g < sh.length - 1 && px > sh[g].mid + sh[g].hw) g++;
+          const S = sh[g], X = (px - S.mid) / S.hw;
+          // The glue's reach at the nearer notch, curving down (a meniscus) towards the fold's middle.
+          const r = X < 0 ? (g > 0 ? sh[g - 1].reach : 0.06) : (g < sh.length - 1 ? S.reach : 0.06);
+          return Math.min(S.depth(px), Math.max(0.03, r * Math.abs(X) ** 0.5));
+        };
+        x.beginPath(); x.moveTo(xa, HH);
+        for (let px = xa; px <= xb; px += 1) x.lineTo(px, yOf(top(px)));
+        x.lineTo(xb, HH); x.closePath();
+        x.fillStyle = 'rgb(238, 237, 231)'; x.fill();
+        x.strokeStyle = 'rgba(90, 84, 74, 0.16)'; x.lineWidth = 1; x.stroke();
       }
     }
-    // Glue: a skin along the spine, filling the notches between the signatures' folds a good way up.
-    if (caps.length) {
-      const xa = caps[0].mid - caps[0].hw, xb = caps[caps.length - 1].mid + caps[caps.length - 1].hw;
-      const reach = caps.map(cp => cp.sb + 0.6 * cp.R + 0.15 + 0.25 * rnd());
-      const top = px => {
-        let g = 0;
-        while (g < caps.length - 1 && px > caps[g].mid + caps[g].hw) g++;
-        const cp = caps[g], X = (px - cp.mid) / cp.hw;
-        // The glue's reach at the nearer notch, curving down (a meniscus) towards the fold's middle.
-        const r = X < 0 ? (g > 0 ? reach[g - 1] : 0.06) : (g < caps.length - 1 ? reach[g] : 0.06);
-        return Math.min(cp.s(X), Math.max(cp.sb, r * Math.abs(X) ** 0.5));
-      };
-      x.beginPath(); x.moveTo(xa, HH);
-      for (let px = xa; px <= xb; px += 1) x.lineTo(px, yOf(top(px)));
-      x.lineTo(xb, HH); x.closePath();
-      x.fillStyle = 'rgb(238, 237, 231)'; x.fill();
-      x.strokeStyle = 'rgba(90, 84, 74, 0.16)'; x.lineWidth = 1; x.stroke();
-    }
-  }
-  leaves.forEach((l, k) => { if (l.ep) { x.fillStyle = endpaper; x.fillRect(k * per, 0, per, HH); } });
-  return canvasTex(c);
+    leaves.forEach((l, k) => { if (l.ep) { x.fillStyle = endpaper; x.fillRect(k * per, 0, per, HH); } });
+  };
+  draw(-1);
+  const tex = canvasTex(c);
+  let shown = -1;
+  tex.userData.split = K => { if (perfect || K === shown) return; shown = K; draw(K); tex.needsUpdate = true; };
+  return tex;
 }
 
 // A page: paper, and (with placeholder lettering) a text block of type and a folio, the half-title and
