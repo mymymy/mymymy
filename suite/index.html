@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<meta name="robots" content="noindex">
+	<title>Book suite — Matthew Watson Young</title>
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,300..600;1,6..72,300..600&family=Inter+Tight:wght@400;500&display=swap" rel="stylesheet">
+	<link rel="stylesheet" href="/style/site.css">
+	<link rel="stylesheet" href="/style/suite.css">
+	<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","three/examples/jsm/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/","three-mesh-bvh":"https://cdn.jsdelivr.net/npm/three-mesh-bvh@0.8.3/build/index.module.js","three-gpu-pathtracer":"https://cdn.jsdelivr.net/npm/three-gpu-pathtracer@0.0.23/build/index.module.js"}}</script>
+	<script type="module" src="/scripts/suite.js"></script>
+</head>
+<body class="page-suite">
+<div class="suite" id="suite" data-format="hardback" data-mode="top">
+
+	<main class="suite-stage">
+		<header class="stage-bar">
+			<h1 class="suite-name">Book suite</h1>
+			<div class="seg" role="radiogroup" aria-label="View">
+				<label><input type="radio" name="mode" value="top"><span>From above</span></label>
+				<label><input type="radio" name="mode" value="angle"><span>Angled</span></label>
+				<label><input type="radio" name="mode" value="close"><span>Close-up</span></label>
+			</div>
+			<div class="pager" role="group" aria-label="Pages">
+				<button type="button" id="prev" aria-label="Turn back a page">‹</button>
+				<button type="button" id="open">Open</button>
+				<button type="button" id="next" aria-label="Turn the page">›</button>
+				<output id="spread" aria-live="polite"></output>
+			</div>
+			<label class="bar-field"><span>Frame</span>
+				<select name="frame">
+					<option value="4/3">4:3</option>
+					<option value="3/2">3:2</option>
+					<option value="1/1">1:1</option>
+					<option value="4/5">4:5</option>
+					<option value="16/9">16:9</option>
+				</select>
+			</label>
+			<label class="bar-field"><span>Render</span>
+				<select name="render">
+					<option value="quick">Quick</option>
+					<option value="path">Photoreal</option>
+				</select>
+			</label>
+		</header>
+		<div class="stage-area">
+			<figure class="media stage" id="stage" role="img" aria-label="The book, drawn in 3D">
+				<div class="stage-progress" id="progress"></div>
+			</figure>
+		</div>
+		<footer class="stage-foot">
+			<span id="hint"></span>
+			<span id="status" aria-live="polite"></span>
+		</footer>
+	</main>
+
+	<form class="suite-panel" id="panel" autocomplete="off">
+		<section>
+			<h2>Book</h2>
+			<label class="row"><span class="lbl">Start from</span><select name="from"></select></label>
+			<div class="row"><span></span><button type="button" class="link" id="reset">Back to its settings</button></div>
+		</section>
+
+		<section>
+			<h2>Artwork</h2>
+			<div class="slots">
+				<div class="slot" data-slot="coverSrc"><label class="slot-drop"><input type="file" accept="image/*"><span class="slot-thumb"></span><span class="slot-name" data-label="Front">Front</span></label><button type="button" class="slot-clear" aria-label="Remove the front artwork">×</button></div>
+				<div class="slot" data-slot="spineSrc"><label class="slot-drop"><input type="file" accept="image/*"><span class="slot-thumb"></span><span class="slot-name" data-label="Spine">Spine</span></label><button type="button" class="slot-clear" aria-label="Remove the spine artwork">×</button></div>
+				<div class="slot" data-slot="backSrc"><label class="slot-drop"><input type="file" accept="image/*"><span class="slot-thumb"></span><span class="slot-name" data-label="Back">Back</span></label><button type="button" class="slot-clear" aria-label="Remove the back artwork">×</button></div>
+				<div class="slot" data-slot="wrapSrc"><label class="slot-drop"><input type="file" accept="image/*"><span class="slot-thumb"></span><span class="slot-name" data-label="Whole case">Whole case</span></label><button type="button" class="slot-clear" aria-label="Remove the whole-cover artwork">×</button></div>
+			</div>
+			<p class="note">Drop images on a box, or a front cover on the book. <span data-hardback data-nojacket>The whole case is back, spine and front in one, with the turn-ins all round.</span><span data-paperback data-nojacket>The whole cover is back, spine and front in one (and the flaps, if it has them), with or without bleed.</span><span data-jacketed>The art is for the jacket. The whole jacket is back, spine and front in one, with or without the flaps and bleed.</span></p>
+			<label class="row check"><span></span><span><input type="checkbox" name="lettering"> Placeholder lettering where there’s no art</span></label>
+			<label class="row"><span class="lbl">Title</span><input type="text" name="title"></label>
+			<label class="row"><span class="lbl">Publisher</span><input type="text" name="publisher"></label>
+		</section>
+
+		<section>
+			<h2>Binding</h2>
+			<div class="row"><span class="lbl" id="l-format">Format</span>
+				<div class="seg" role="radiogroup" aria-labelledby="l-format">
+					<label><input type="radio" name="format" value="hardback"><span>Hardback</span></label>
+					<label><input type="radio" name="format" value="paperback"><span>Paperback</span></label>
+				</div>
+			</div>
+			<div class="row" data-paperback><span class="lbl" id="l-binding">Binding</span>
+				<div class="seg" role="radiogroup" aria-labelledby="l-binding">
+					<label><input type="radio" name="binding" value="sewn"><span>Sewn</span></label>
+					<label><input type="radio" name="binding" value="perfect"><span>Perfect bound</span></label>
+				</div>
+			</div>
+			<div class="row" data-hardback><span class="lbl" id="l-spine">Spine</span>
+				<div class="seg" role="radiogroup" aria-labelledby="l-spine">
+					<label><input type="radio" name="spine" value="round"><span>Round</span></label>
+					<label><input type="radio" name="spine" value="square"><span>Square</span></label>
+				</div>
+			</div>
+			<div class="row" data-hardback><span class="lbl" id="l-board">Boards</span>
+				<div class="seg" role="radiogroup" aria-labelledby="l-board">
+					<label><input type="radio" name="board" value="2000"><span>2000 µm</span></label>
+					<label><input type="radio" name="board" value="2500"><span>2500 µm</span></label>
+					<label><input type="radio" name="board" value="3000"><span>3000 µm</span></label>
+				</div>
+			</div>
+			<div class="row"><span class="lbl" id="l-jacket">Jacket</span>
+				<div class="seg" role="radiogroup" aria-labelledby="l-jacket">
+					<label><input type="radio" name="jacket" value="off"><span>None</span></label>
+					<label><input type="radio" name="jacket" value="on"><span>Jacket</span></label>
+				</div>
+			</div>
+			<div class="row" data-paperback data-nojacket><span class="lbl" id="l-flaps">Flaps</span>
+				<div class="seg" role="radiogroup" aria-labelledby="l-flaps">
+					<label><input type="radio" name="flaps" value="off"><span>None</span></label>
+					<label><input type="radio" name="flaps" value="on"><span>French flaps</span></label>
+				</div>
+			</div>
+			<label class="row" data-flapped><span class="lbl">Flap width</span><input type="number" name="flapWidth" min="30" max="200" step="1"><span class="lbl">mm</span></label>
+			<label class="row"><span class="lbl">Trim</span><select name="trim"></select></label>
+			<div class="row"><span class="lbl">Size (mm)</span>
+				<div class="size">
+					<label><input type="number" name="w" min="60" max="400" step="1"><span>Width</span></label>
+					<label><input type="number" name="h" min="80" max="450" step="1"><span>Height</span></label>
+				</div>
+			</div>
+			<div class="row"><span class="lbl" id="l-pages">Pages</span>
+				<div class="size" role="group" aria-labelledby="l-pages">
+					<label><input type="number" name="pages" min="8" max="2000" step="8"><span>Extent</span></label>
+					<label><input type="number" name="gsm" min="30" max="400" step="1"><span>Paper, gsm</span></label>
+					<label><input type="number" name="d" min="2" max="90" step="0.1"><span>Bulk, mm</span></label>
+				</div>
+			</div>
+			<label class="row"><span class="lbl">Paper</span>
+				<select name="stock">
+					<option value="8">Gloss art, vol 8</option>
+					<option value="9.5">Silk or matt art, vol 9.5</option>
+					<option value="11">Bible paper, vol 11</option>
+					<option value="13">Uncoated offset, vol 13</option>
+					<option value="15">Bookwove, vol 15</option>
+					<option value="17.5">Bulky bookwove, vol 17.5</option>
+					<option value="other" id="stock-other">Other</option>
+				</select>
+			</label>
+			<label class="row"><span class="lbl">Signatures</span>
+				<select name="signature">
+					<option value="8">8 pages</option>
+					<option value="16">16 pages</option>
+					<option value="32">32 pages</option>
+				</select>
+			</label>
+			<p class="note">The bulk follows from the extent, the paper’s weight and its volume (how bulky it is for its weight: a printer’s spec gives it, as in “80 gsm, vol 17.5”). Type in a bulk your printer quotes and the volume follows instead. <output id="extent"></output></p>
+			<p class="note"><output id="whole"></output></p>
+		</section>
+
+		<section>
+			<h2>Colours</h2>
+			<label class="row"><span class="lbl"><span data-nojacket>Cover</span><span data-jacketed>Jacket</span></span><input type="color" name="cover"></label>
+			<label class="row" data-jacketed><span class="lbl"><span data-hardback>Case</span><span data-paperback>Cover</span> beneath</span><input type="color" name="under"></label>
+			<label class="row"><span class="lbl">Lettering</span><input type="color" name="ink"></label>
+			<label class="row" data-hardback><span class="lbl">Endpapers</span><input type="color" name="endpaper"></label>
+			<div class="row" data-hardback><span class="lbl" id="l-hb">Headband</span>
+				<div class="pair" role="group" aria-labelledby="l-hb">
+					<input type="color" name="hb1" aria-label="Headband colour">
+					<input type="color" name="hb2" aria-label="Headband’s second colour">
+					<label class="check"><input type="checkbox" name="striped"> Two colours</label>
+					<label class="check"><input type="checkbox" name="nohb"> None</label>
+				</div>
+			</div>
+			<div class="row"><span class="lbl" id="l-table">Table</span>
+				<div class="pair" role="group" aria-labelledby="l-table">
+					<input type="color" name="tint" aria-label="Table colour">
+					<label class="check"><input type="checkbox" name="paper"> Paper texture</label>
+				</div>
+			</div>
+		</section>
+
+		<section>
+			<h2>Finish</h2>
+			<p class="note" data-jacketed>For the jacket. <span data-hardback>The case beneath is cloth.</span></p>
+			<div class="choices" role="radiogroup" aria-label="Finish">
+				<label><input type="radio" name="finish" value="matt"><span>Matt laminate</span></label>
+				<label><input type="radio" name="finish" value="gloss"><span>Gloss laminate</span></label>
+				<label><input type="radio" name="finish" value="soft-touch"><span>Soft-touch laminate</span></label>
+				<label><input type="radio" name="finish" value="uncoated"><span>Uncoated paper</span></label>
+				<label><input type="radio" name="finish" value="cloth"><span>Cloth</span></label>
+			</div>
+		</section>
+
+		<section>
+			<h2>Special finishes</h2>
+			<div class="effects" id="effects"></div>
+			<div class="add"><span class="lbl">Add</span>
+				<button type="button" data-add="foil">Foil</button>
+				<button type="button" data-add="emboss">Emboss</button>
+				<button type="button" data-add="deboss">Deboss</button>
+				<button type="button" data-add="varnish">Spot varnish</button>
+			</div>
+		</section>
+
+		<section>
+			<h2>Camera</h2>
+			<label class="row" data-angled><span class="lbl">Height</span><input type="range" name="elevation" min="5" max="85" step="1"><output data-for="elevation"></output></label>
+			<label class="row" data-angled><span class="lbl">Round</span><input type="range" name="azimuth" min="-180" max="180" step="1"><output data-for="azimuth"></output></label>
+			<label class="row"><span class="lbl">Turn the book</span><input type="range" name="turn" min="-180" max="180" step="0.5"><output data-for="turn"></output></label>
+			<label class="row"><span class="lbl">Zoom</span><input type="range" name="zoom" min="0" max="100" step="1"><output data-for="zoom"></output></label>
+			<div class="row"><span></span><button type="button" class="link" id="reset-camera">Reset the camera</button></div>
+		</section>
+
+		<section>
+			<h2>Save</h2>
+			<div class="row"><span class="lbl" id="l-out">Image</span>
+				<div class="pair" role="group" aria-labelledby="l-out">
+					<select name="outsize" aria-label="Size of the long edge">
+						<option value="1600">1600 px</option>
+						<option value="3200">3200 px</option>
+						<option value="4800">4800 px</option>
+					</select>
+					<button type="button" id="save">Save image</button>
+				</div>
+			</div>
+			<p class="note">A PNG in the frame’s proportions, this size along its long edge, with four times the passes for a smoother finish. With Photoreal, it’s path-traced, which takes a few minutes at the larger sizes.</p>
+			<div class="out">
+				<div class="out-head"><h3>For the project in projects.json</h3><button type="button" class="link" data-copy="out-book">Copy</button></div>
+				<pre id="out-book"></pre>
+			</div>
+			<div class="out">
+				<div class="out-head"><h3>For one of its images</h3><button type="button" class="link" data-copy="out-image">Copy</button></div>
+				<pre id="out-image"></pre>
+			</div>
+			<p class="note" id="files-note" hidden>Images you dropped in are kept in this browser only. To use these settings on the site, put them in the project’s folder in images/.</p>
+		</section>
+	</form>
+</div>
+
+<template id="fx-tpl">
+	<div class="fx" role="group">
+		<div class="fx-head"><span class="fx-name"></span><button type="button" class="link fx-remove">Remove</button></div>
+		<label class="row"><span class="lbl">On</span>
+			<select data-k="on">
+				<option value="title">The title</option>
+				<option value="publisher">The publisher</option>
+				<option value="lettering">All the lettering</option>
+				<option value="mask">A mask image</option>
+			</select>
+		</label>
+		<label class="row"><span class="lbl">Panel</span><select data-k="panel"></select></label>
+		<p class="note fx-art" hidden>There’s art on this panel, so no lettering to finish: use a mask image instead.</p>
+		<div class="row" data-fx="mask"><span class="lbl">Mask</span>
+			<div class="slot slot--wide"><label class="slot-drop"><input type="file" accept="image/*"><span class="slot-thumb"></span><span class="slot-name" data-label="Drop the mask: black where the finish goes, the same size as the art">Drop the mask: black where the finish goes, the same size as the art</span></label><button type="button" class="slot-clear" aria-label="Remove the mask">×</button></div>
+		</div>
+		<div class="row" data-fx="foil"><span class="lbl">Colour</span>
+			<div class="pair">
+				<select data-k="colour" aria-label="Foil colour">
+					<option value="gold">Gold</option>
+					<option value="silver">Silver</option>
+					<option value="copper">Copper</option>
+					<option value="bronze">Bronze</option>
+					<option value="rose">Rose gold</option>
+					<option value="custom">Other</option>
+				</select>
+				<input type="color" data-k="custom" aria-label="Other foil colour">
+			</div>
+		</div>
+		<label class="row check" data-fx="foil"><span></span><span><input type="checkbox" data-k="matt"> Matt foil</span></label>
+		<label class="row" data-fx="press"><span class="lbl">Depth</span><input type="range" data-k="depth" min="0.1" max="0.7" step="0.05"><output></output></label>
+		<label class="row check" data-fx="press"><span></span><span><input type="checkbox" data-k="blind"> Blind: pressed, not printed</span></label>
+		<label class="row check" data-fx="varnish"><span></span><span><input type="checkbox" data-k="raised"> Raised (a thick spot UV)</span></label>
+	</div>
+</template>
+</body>
+</html>

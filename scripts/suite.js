@@ -1,0 +1,783 @@
+// The book suite: try a book's binding, size, colours, finish and special finishes, drawn by the site's
+// own renderer (books.js), then copy the settings for content/projects.json or save a still.
+//
+// The state is kept in this browser (localStorage), with any images dropped in (IndexedDB), so a reload
+// carries on where you were. Changes to the book rebuild it; changes to the camera, the book's turn on
+// the table and the table's colour only redraw it, so they follow the mouse.
+import { supported, drawBook, adjustBook, pointOn, stillOf, extentOf, spreadOf, turnTo, openState, grabLeaf, dragLeaf, dropLeaf } from '/scripts/books.js';
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const root = $('#suite'), stageEl = $('#stage'), bar = $('#progress');
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+const KEY = 'book-suite';
+const ART = ['coverSrc', 'spineSrc', 'backSrc', 'wrapSrc'];
+const DEF = { endpaper: '#f1ede4', headband: '#ebe4d4', elevation: 28, azimuth: 38, fill: { top: 0.72, angle: 0.8 }, span: 60 };
+const BLANK = { title: 'The Title of the Book', publisher: 'Publisher', cover: '#2e3b52', ink: '#efe7d6', tint: '#dcd6ca', format: 'hardback', size: [156, 234, 32] };
+const TRIMS = [['A format', 111, 178], ['B format', 129, 198], ['Demy', 138, 216], ['Royal', 156, 234],
+  ['Pinched crown quarto', 171, 246], ['Crown quarto', 189, 246], ['', 210, 270], ['', 230, 290], ['', 240, 300]];
+const FOILS = ['gold', 'silver', 'copper', 'bronze', 'rose'];
+const FX_NAMES = { foil: 'Foil', emboss: 'Emboss', deboss: 'Deboss', varnish: 'Spot varnish' };
+const HINTS = {
+  top: 'Drag to turn the book. Click it to look closer. Scroll to zoom.',
+  angle: 'Drag to move round the book. Click it to look closer. Scroll to zoom.',
+  close: 'Drag to move round. Click to look somewhere else. Scroll to zoom.',
+  open: 'Drag a page, or click it, to turn it. Drag elsewhere to move round. ← → turn too.',
+};
+const ALT = { top: 'Cover', angle: 'The spine and cover', close: 'Detail' };
+
+let projects = [], state, files = {}; // files: slot → { name, url } for images dropped in
+
+// ---------- State ----------
+
+// A book's settings as the panel holds them: every option filled in, effects given ids. A jacket
+// (true, or { flaps, case }) and a paperback's flaps (true or a width) become on/off, a flap width
+// and the colour beneath the jacket.
+function bookFrom(src) {
+  const jk = src.jacket && typeof src.jacket === 'object' ? src.jacket : {};
+  const b = {
+    spine: 'round', board: 2500, finish: 'matt', endpaper: DEF.endpaper, headband: DEF.headband, table: 'plain', lettering: true, signature: 16, pages: null, binding: 'sewn',
+    ...structuredClone(src),
+    effects: [].concat(src.effects ?? []).map(fxIn),
+    jacket: !!src.jacket, flaps: !!src.flaps,
+    flapWidth: jk.flaps ?? (typeof src.flaps === 'number' ? src.flaps : src.flapWidth ?? 90),
+    under: jk.case ?? src.under ?? src.cover,
+  };
+  // A book given only its bulk gets the extent a typical paper would give it, and 80 gsm paper of
+  // the volume that makes the two agree. (One saved with an extent that makes no sense with its bulk,
+  // before there was a paper, gets the extent the bulk gives instead.)
+  const fromBulk = () => extentOf({ size: b.size, signature: b.signature });
+  b.pages ||= fromBulk();
+  if (b.vol == null) {
+    b.gsm ??= 80;
+    const um = () => b.caliper ?? b.size[2] * 1000 / leavesOf(b);
+    if (b.caliper == null && (um() < 35 || um() > 250)) b.pages = fromBulk();
+    b.vol = Math.round(um() * 100 / b.gsm) / 10;
+    // Near enough a usual paper's volume, it's taken to be that paper, and the bulk follows it.
+    const near = STOCKS.find(v => Math.abs(v - b.vol) <= 0.25);
+    if (near) { b.vol = near; b.size[2] = bulkOf(b); }
+  }
+  delete b.caliper;
+  return b;
+}
+// The bulk is the text block's leaves (extent ÷ 2, in whole signatures) × a leaf's thickness, which
+// is the paper's weight × its volume ÷ 10 (µm). Volume is how bulky a paper is for its weight.
+const STOCKS = [8, 9.5, 11, 13, 15, 17.5]; // the volumes of the paper types offered (suite/index.html)
+const leavesOf = b => extentOf({ size: b.size, signature: b.signature, pages: b.pages }) / 2;
+const caliperOf = b => b.gsm * b.vol / 10; // µm
+const bulkOf = b => Math.round(leavesOf(b) * caliperOf(b) / 100) / 10; // mm, to 0.1
+function setBulk() {
+  const b = state.book;
+  b.size[2] = bulkOf(b);
+  setVal('d', b.size[2]);
+  syncPages();
+}
+// The paper type whose volume this is, or "Other" with the volume a bulk typed in gave.
+function syncStock() {
+  const b = state.book, sel = field('stock')[0], known = [...sel.options].find(o => o.value !== 'other' && Math.abs(+o.value - b.vol) < 0.05);
+  $('#stock-other').textContent = known ? 'Other' : `Other, vol ${b.vol}`;
+  sel.value = known ? known.value : 'other';
+}
+// From projects.json, or as the panel saved it last time (with an id, and "custom" for a colour of its own).
+function fxIn(e) {
+  const named = !e.colour || e.colour === 'custom' || FOILS.includes(e.colour);
+  return {
+    id: e.id ?? Math.random().toString(36).slice(2, 9), type: e.type,
+    on: e.src || e.on === 'mask' ? 'mask' : Array.isArray(e.on) ? 'lettering' : e.on ?? 'title', panel: e.panel ?? '', src: e.src,
+    colour: named ? e.colour ?? 'gold' : 'custom', custom: e.custom ?? (named ? '#c9a45c' : e.colour),
+    matt: !!e.matt, depth: e.depth ?? 0.4, blind: !!e.blind, raised: !!e.raised,
+  };
+}
+const project = slug => projects.find(p => p.slug === slug);
+const presetBook = slug => {
+  const p = project(slug);
+  return p ? bookFrom({ title: p.title, publisher: p.publisher, cover: p.cover, ink: p.ink, tint: p.tint, ...p.book }) : bookFrom(BLANK);
+};
+const freshView = () => ({ mode: 'top', elevation: DEF.elevation, azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span, focus: null, frame: '4/3', open: 0, render: 'quick' });
+
+// An image dropped in is kept as "file:<slot>"; anything else is a URL on the site.
+const url = src => src?.startsWith('file:') ? files[src.slice(5)]?.url : src;
+const fxById = id => state.book.effects.find(e => e.id === id);
+
+// The renderer's settings: everything the book is drawn from.
+function settings() {
+  const b = state.book, v = state.view, hard = b.format === 'hardback';
+  const [w, h, d] = b.size;
+  const p = {
+    title: b.title, publisher: b.publisher, cover: b.cover, ink: b.ink, tint: b.tint, format: b.format,
+    size: [clamp(w, 40, 500), clamp(h, 60, 600), clamp(d, 2, 120)],
+  };
+  if (b.finish !== 'matt') p.finish = b.finish;
+  if (hard) Object.assign(p, { spine: b.spine, board: b.board, endpaper: b.endpaper, headband: b.headband });
+  else if (b.binding === 'perfect') p.binding = 'perfect';
+  if (b.jacket) p.jacket = { flaps: b.flapWidth, case: b.under };
+  else if (!hard && b.flaps) p.flaps = b.flapWidth;
+  if (b.table === 'paper') p.table = 'paper';
+  if (!b.lettering) p.lettering = false;
+  if (b.signature && b.signature !== 16) p.signature = b.signature;
+  if (b.pages) p.pages = b.pages;
+  if (v.open > 0) p.open = v.open;
+  if (v.render === 'path') p.render = 'path';
+  for (const k of ART) if (url(b[k])) p[k] = url(b[k]);
+  const fx = b.effects.map(e => fxOut(e, url)).filter(Boolean);
+  if (fx.length) p.effects = fx;
+  if (v.mode !== 'top') Object.assign(p, { view: 'angle', elevation: v.elevation, azimuth: v.azimuth });
+  if (v.mode === 'close') Object.assign(p, { focus: v.focus, span: v.span });
+  else p.fill = v.fill[v.mode];
+  if (v.turn) p.angle = v.turn * Math.PI / 180;
+  return p;
+}
+
+// One special finish as the renderer (or projects.json) takes it; src(token) turns a mask into a URL or path.
+function fxOut(e, src) {
+  const o = { type: e.type };
+  if (e.on === 'mask') {
+    const s = e.src && src(e.src);
+    if (!s) return null;
+    o.src = s;
+    o.panel = e.panel || (state.book.wrapSrc ? 'wrap' : 'front');
+  } else {
+    o.on = e.on;
+    if (e.panel) o.panel = e.panel;
+  }
+  if (e.type === 'foil') { o.colour = e.colour === 'custom' ? e.custom : e.colour; if (e.matt) o.matt = true; }
+  if (e.type === 'emboss' || e.type === 'deboss') { if (e.depth !== 0.4) o.depth = e.depth; if (e.blind) o.blind = true; }
+  if (e.type === 'varnish' && e.raised) o.raised = true;
+  return o;
+}
+
+// What can change without rebuilding the book, and a key for everything else.
+const adjustables = p => ({ elevation: p.elevation ?? DEF.elevation, azimuth: p.azimuth ?? DEF.azimuth, fill: p.fill, span: p.span, angle: p.angle ?? 0, tint: p.tint, render: p.render ?? null });
+// An open book turns its pages without being rebuilt: only opening and closing it rebuilds.
+const shapeKey = p => JSON.stringify({ ...p, elevation: 0, azimuth: 0, fill: 0, angle: 0, tint: 0, open: p.open > 0, render: 0 });
+
+const persist = (() => {
+  let t;
+  return () => { clearTimeout(t); t = setTimeout(() => localStorage.setItem(KEY, JSON.stringify(state)), 250); };
+})();
+
+// ---------- Images dropped in, kept in IndexedDB ----------
+let dbp;
+const db = () => dbp ??= new Promise((res, rej) => {
+  const r = indexedDB.open(KEY, 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('files');
+  r.onsuccess = () => res(r.result);
+  r.onerror = () => rej(r.error);
+});
+async function idb(mode, fn) {
+  const t = (await db()).transaction('files', mode), q = fn(t.objectStore('files'));
+  return new Promise((res, rej) => { t.oncomplete = () => res(q.result); t.onerror = () => rej(t.error); });
+}
+const store = { put: (k, v) => idb('readwrite', s => s.put(v, k)), get: k => idb('readonly', s => s.get(k)), del: k => idb('readwrite', s => s.delete(k)), keys: () => idb('readonly', s => s.getAllKeys()) };
+
+// Which slots the state uses: "coverSrc" and the like, "mask-<id>" for an effect's mask.
+function slotsInUse() {
+  const used = new Set();
+  for (const k of ART) if (state.book[k]?.startsWith('file:')) used.add(state.book[k].slice(5));
+  for (const e of state.book.effects) if (e.src?.startsWith('file:')) used.add(e.src.slice(5));
+  return used;
+}
+function forgetUnused() {
+  const used = slotsInUse();
+  for (const k of Object.keys(files)) if (!used.has(k)) { URL.revokeObjectURL(files[k].url); delete files[k]; store.del(k).catch(() => {}); }
+}
+
+async function setFile(slot, file) {
+  if (!file?.type.startsWith('image/')) return status('That isn’t an image.');
+  if (files[slot]) URL.revokeObjectURL(files[slot].url);
+  files[slot] = { name: file.name, url: URL.createObjectURL(file) };
+  store.put(slot, { name: file.name, blob: file }).catch(() => status('This image won’t be kept after a reload: the browser’s storage is full or off.'));
+  if (slot.startsWith('mask-')) { const e = fxById(slot.slice(5)); if (e) e.src = `file:${slot}`; } else state.book[slot] = `file:${slot}`;
+  syncSlots();
+  update(true);
+}
+function clearSlot(slot) {
+  if (slot.startsWith('mask-')) { const e = fxById(slot.slice(5)); if (e) delete e.src; } else delete state.book[slot];
+  forgetUnused();
+  syncSlots();
+  update(true);
+}
+
+// ---------- Drawing ----------
+let lastKey = null, lastAdj = null, timer = 0, building = false, again = false;
+
+// After any change: redraw at once what can be redrawn, and rebuild the book (soon, or after a pause
+// while a slider or colour is still moving) if it has to be.
+function update(soon = false) {
+  persist();
+  writeOut();
+  const b = state.book;
+  $('#whole').textContent = wholeBook(b);
+  stageEl.style.setProperty('--tint', state.book.tint);
+  if (!canDraw) return;
+  const p = settings(), adj = JSON.stringify(adjustables(p));
+  if (adj !== lastAdj) { lastAdj = adj; adjustBook(stageEl, adjustables(p)); }
+  if (shapeKey(p) !== lastKey) { clearTimeout(timer); timer = setTimeout(rebuild, soon ? 0 : 160); }
+}
+
+async function rebuild() {
+  if (building) { again = true; return; }
+  building = true;
+  try {
+    do {
+      again = false;
+      const p = settings(), built = JSON.stringify(adjustables(p));
+      lastKey = shapeKey(p);
+      await drawBook(stageEl, p, progress);
+      // The camera may have moved while it was building: bring the new book up to date.
+      const now = adjustables(settings());
+      if (JSON.stringify(now) !== built) adjustBook(stageEl, now);
+      lastAdj = JSON.stringify(now);
+    } while (again || shapeKey(settings()) !== lastKey);
+    status('');
+  } catch (err) {
+    console.error(err);
+    lastKey = null;
+    status(`The book couldn’t be drawn: ${err.message}`);
+  }
+  building = false;
+}
+
+function progress(k, of) {
+  bar.style.transform = `scaleX(${k / of})`;
+  bar.classList.toggle('done', k >= of);
+}
+
+const status = text => { $('#status').textContent = text; };
+
+// ---------- The panel ----------
+const field = name => $$(`[name="${name}"]`, root);
+function setVal(name, v) {
+  for (const el of field(name)) {
+    if (el.type === 'radio') el.checked = el.value === String(v);
+    else if (el.type === 'checkbox') el.checked = !!v;
+    else el.value = v;
+  }
+}
+
+function syncForm() {
+  const b = state.book, v = state.view;
+  root.dataset.format = b.format;
+  root.dataset.jacket = b.jacket ? 'on' : 'off';
+  root.dataset.flaps = b.flaps ? 'on' : 'off';
+  setVal('jacket', root.dataset.jacket);
+  setVal('flaps', root.dataset.flaps);
+  setVal('flapWidth', b.flapWidth);
+  setVal('under', b.under);
+  setVal('board', String(b.board));
+  setVal('from', state.from);
+  for (const k of ['title', 'publisher', 'format', 'spine', 'binding', 'finish', 'cover', 'ink', 'endpaper', 'tint']) setVal(k, b[k]);
+  setVal('lettering', b.lettering);
+  setVal('paper', b.table === 'paper');
+  // With no headband, the colours it had are kept (hbKept) for when it's put back.
+  const none = b.headband === false, hb = [].concat(none ? b.hbKept ?? DEF.headband : b.headband);
+  setVal('nohb', none);
+  for (const n of ['hb1', 'hb2', 'striped']) field(n)[0].disabled = none;
+  setVal('hb1', hb[0]);
+  setVal('hb2', hb[1] ?? hb[0]);
+  setVal('striped', hb.length > 1);
+  b.size.forEach((x, i) => setVal('whd'[i], x));
+  syncTrim();
+  setVal('frame', v.frame);
+  setVal('render', v.render ?? 'quick');
+  setVal('outsize', state.out);
+  setVal('signature', String(b.signature ?? 16));
+  setVal('pages', b.pages);
+  setVal('gsm', b.gsm);
+  syncStock();
+  syncPages();
+  syncCamera();
+  renderEffects();
+  syncSlots();
+}
+
+function syncTrim() {
+  const [w, h] = state.book.size, i = TRIMS.findIndex(t => t[1] === w && t[2] === h);
+  setVal('trim', i < 0 ? 'custom' : i);
+}
+
+function syncCamera() {
+  const v = state.view;
+  root.dataset.mode = v.mode;
+  setVal('mode', v.mode);
+  setVal('elevation', v.elevation);
+  setVal('azimuth', v.azimuth);
+  setVal('turn', v.turn);
+  setVal('zoom', zoomValue());
+  $('#hint').textContent = v.open > 0 ? HINTS.open : HINTS[v.mode];
+  const [a, b] = v.frame.split('/').map(Number);
+  stageEl.style.setProperty('--ratio', v.frame);
+  stageEl.style.setProperty('--r', a / b);
+  syncOutputs(root);
+}
+
+// The values beside the sliders.
+function syncOutputs(scope) {
+  const v = state.view, say = {
+    elevation: `${v.elevation}°`, azimuth: `${v.azimuth}°`, turn: `${v.turn}°`,
+    zoom: v.mode === 'close' ? `${v.span} mm` : `${Math.round(v.fill[v.mode] * 100)}%`,
+  };
+  for (const o of $$('output[data-for]', scope)) o.textContent = say[o.dataset.for];
+  for (const card of scope.matches('.fx') ? [scope] : $$('.fx', scope)) $('output', card).textContent = `${(+$('[data-k="depth"]', card).value).toFixed(2)} mm`;
+}
+
+// Zoom: how much of the frame the book fills, or for a close-up how many mm the frame shows (12 to 200).
+const zoomValue = () => {
+  const v = state.view;
+  return v.mode === 'close' ? Math.round(100 * Math.log(200 / v.span) / Math.log(200 / 12)) : Math.round((v.fill[v.mode] - 0.3) / 0.68 * 100);
+};
+function zoomTo(z) {
+  const v = state.view;
+  if (v.mode === 'close') v.span = Math.round(200 * (12 / 200) ** (z / 100));
+  else v.fill[v.mode] = +(0.3 + 0.68 * z / 100).toFixed(3);
+}
+
+// A close-up starts on the title, on the front cover.
+function defaultFocus() {
+  const [w, h, d] = state.book.size;
+  return [Math.round(-0.14 * w), Math.round(h / 2 - 0.17 * w), Math.round(d / 2)];
+}
+function setMode(mode) {
+  state.view.mode = mode;
+  if (mode === 'close' && !state.view.focus) state.view.focus = defaultFocus();
+  syncCamera();
+}
+
+function chooseBook(slug) {
+  state.from = slug;
+  state.book = presetBook(slug);
+  if (state.view.mode === 'close') state.view.mode = 'angle';
+  state.view.focus = null;
+  forgetUnused();
+  syncForm();
+  update(true);
+}
+
+function onInput(e) {
+  const el = e.target;
+  if (el.type === 'file' || el.closest('#fx-tpl')) return;
+  if (el.closest('.fx')) return onFx(el);
+  const b = state.book, v = state.view, val = el.type === 'checkbox' ? el.checked : el.value;
+  switch (el.name) {
+    case 'from': return chooseBook(val);
+    case 'title': case 'publisher': case 'cover': case 'ink': case 'endpaper': case 'tint': case 'spine': case 'binding': case 'finish': b[el.name] = val; break;
+    case 'lettering': b.lettering = val; break;
+    case 'format': b.format = val; root.dataset.format = val; renderEffects(); break; // renderEffects also relabels the slots
+    case 'jacket': case 'flaps': b[el.name] = val === 'on'; root.dataset[el.name] = val; renderEffects(); break;
+    case 'flapWidth': if (+val >= 20) b.flapWidth = +val; break;
+    case 'under': b.under = val; break;
+    case 'board': b.board = +val; break;
+    case 'trim': { const t = TRIMS[val]; if (t) { b.size = [t[1], t[2], b.size[2]]; setVal('w', t[1]); setVal('h', t[2]); } break; }
+    case 'w': case 'h': if (+val > 0) { b.size['wh'.indexOf(el.name)] = +val; syncTrim(); } break;
+    // A bulk typed in (as a printer quotes it) sets the paper thickness; extent or paper sets the bulk.
+    case 'd': if (+val > 0) { b.size[2] = +val; b.vol = Math.round(+val * 1e5 / (leavesOf(b) * b.gsm)) / 10; syncStock(); syncPages(); } break;
+    case 'pages': if (+val >= 8) { b.pages = +val; setBulk(); } break;
+    case 'gsm': if (+val > 0) { b.gsm = +val; setBulk(); } break;
+    case 'stock': if (val !== 'other') { b.vol = +val; syncStock(); setBulk(); } break;
+    case 'signature': b.signature = +val; setBulk(); break;
+    case 'hb1': case 'hb2': case 'striped': case 'nohb': {
+      const [one, two, striped, none] = ['hb1', 'hb2', 'striped', 'nohb'].map(n => field(n)[0]);
+      const colours = striped.checked ? [one.value, two.value] : one.value;
+      b.headband = none.checked ? false : colours;
+      if (none.checked) b.hbKept = colours;
+      for (const el of [one, two, striped]) el.disabled = none.checked;
+      break;
+    }
+    case 'paper': b.table = val ? 'paper' : 'plain'; break;
+    case 'mode': setMode(val); break;
+    case 'frame': v.frame = val; syncCamera(); break;
+    case 'render': v.render = val; break;
+    case 'elevation': case 'azimuth': case 'turn': v[el.name] = +val; break;
+    case 'zoom': zoomTo(+val); break;
+    case 'outsize': state.out = +val; break;
+    default: return;
+  }
+  syncOutputs(root);
+  update(['select-one', 'radio', 'checkbox'].includes(el.type));
+}
+
+// ---------- Special finishes ----------
+function renderEffects() {
+  $('#effects').replaceChildren(...state.book.effects.map(fxCard));
+  syncFxNotes();
+  syncSlots();
+}
+
+function fxCard(e) {
+  const card = $('#fx-tpl').content.firstElementChild.cloneNode(true);
+  Object.assign(card.dataset, { id: e.id, type: e.type, on: e.on, colour: e.colour });
+  $('.fx-name', card).textContent = FX_NAMES[e.type];
+  card.setAttribute('aria-label', FX_NAMES[e.type]);
+  $('.slot', card).dataset.slot = `mask-${e.id}`;
+  panelOptions(card, e);
+  for (const el of $$('[data-k]', card)) {
+    const v = e[el.dataset.k];
+    if (el.type === 'checkbox') el.checked = !!v;
+    else el.value = v ?? '';
+  }
+  syncOutputs(card);
+  return card;
+}
+
+// Lettering can be finished on any panel or all of them; a mask covers one panel, or the whole cover (as a
+// case always can be; a paperback, when it has whole-cover art to match).
+function panelOptions(card, e) {
+  const b = state.book, wrap = b.wrapSrc, sheet = b.format === 'hardback' || b.jacket || b.flaps;
+  const opts = e.on === 'mask'
+    ? [['front', 'Front'], ['spine', 'Spine'], ['back', 'Back'], ...(sheet || wrap ? [['wrap', wholeName()]] : [])]
+    : [['', 'Every panel'], ['front', 'Front'], ['spine', 'Spine']];
+  const sel = $('[data-k="panel"]', card);
+  sel.replaceChildren(...opts.map(([value, text]) => new Option(text, value)));
+  if (!opts.some(([value]) => value === e.panel)) e.panel = e.on === 'mask' ? (wrap ? 'wrap' : 'front') : '';
+  sel.value = e.panel;
+}
+
+// Lettering is only drawn where a panel has no art, so say so when a finish has nothing to go on.
+function syncFxNotes() {
+  const art = { front: url(state.book.coverSrc), spine: url(state.book.spineSrc) };
+  for (const card of $$('.fx', $('#effects'))) {
+    const e = fxById(card.dataset.id);
+    if (!e) continue;
+    const panels = e.panel ? [e.panel] : ['front', 'spine'];
+    $('.fx-art', card).hidden = e.on === 'mask' || !(panels.every(p => art[p]) || state.book.lettering === false);
+    $('.fx-art', card).textContent = state.book.lettering === false
+      ? 'Placeholder lettering is off, so there’s nothing to finish: use a mask image, or turn the lettering on.'
+      : 'There’s art on this panel, so no lettering to finish: use a mask image instead.';
+  }
+}
+
+function onFx(el) {
+  const card = el.closest('.fx'), e = fxById(card.dataset.id), k = el.dataset.k;
+  if (!e || !k) return;
+  e[k] = el.type === 'checkbox' ? el.checked : el.type === 'range' ? +el.value : el.value;
+  if (k === 'on') { card.dataset.on = e.on; panelOptions(card, e); }
+  if (k === 'custom') { e.colour = 'custom'; $('[data-k="colour"]', card).value = 'custom'; }
+  card.dataset.colour = e.colour; // the swatch for a colour of its own shows only when it's chosen
+  syncOutputs(card);
+  syncFxNotes();
+  update(['select-one', 'checkbox'].includes(el.type));
+}
+
+function addEffect(type) {
+  // On the title, unless the front has art (and so no lettering): then on a mask.
+  state.book.effects.push(fxIn({ type, on: url(state.book.coverSrc) || !state.book.lettering ? 'mask' : 'title' }));
+  renderEffects();
+  update(true);
+  $('#effects').lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function removeEffect(id) {
+  state.book.effects = state.book.effects.filter(e => e.id !== id);
+  forgetUnused();
+  renderEffects();
+  update(true);
+}
+
+// ---------- Artwork slots ----------
+// What art for the whole of the outside goes on.
+const wholeName = () => state.book.jacket ? 'Whole jacket' : state.book.format === 'hardback' ? 'Whole case' : 'Whole cover';
+
+function syncSlots() {
+  for (const slot of $$('.slot[data-slot]', root)) {
+    const key = slot.dataset.slot, src = key.startsWith('mask-') ? fxById(key.slice(5))?.src : state.book[key], u = url(src);
+    $('.slot-thumb', slot).style.backgroundImage = u ? `url("${u}")` : '';
+    slot.classList.toggle('has', !!u);
+    const name = $('.slot-name', slot), label = key === 'wrapSrc' ? wholeName() : name.dataset.label;
+    name.textContent = !u ? label : src.startsWith('file:') ? files[src.slice(5)].name : decodeURIComponent(src.split('/').pop());
+  }
+  syncFxNotes();
+  $('#files-note').hidden = !slotsInUse().size;
+}
+
+// ---------- Settings to copy ----------
+const inline = v => Array.isArray(v) ? `[${v.map(inline).join(', ')}]`
+  : v && typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${JSON.stringify(k)}: ${inline(x)}`).join(', ')}}`
+  : JSON.stringify(v);
+const block = o => `{\n${Object.entries(o).map(([k, v]) => `  ${JSON.stringify(k)}: ${inline(v)}`).join(',\n')}\n}`;
+
+// Where an image dropped in would live on the site.
+const sitePath = src => src.startsWith('file:') ? `/images/${state.from || 'new-book'}/${files[src.slice(5)]?.name ?? 'image.jpg'}` : src;
+
+// The project's "book" settings, and any of its colours that changed. A colour the project already sets
+// in "book" (for the 3D book only) stays there; any other goes beside it, where the page uses it too.
+function bookSnippet() {
+  const b = state.book, hard = b.format === 'hardback', proj = project(state.from), lines = [], o = {};
+  o.format = b.format;
+  o.size = b.size;
+  if (hard && b.spine === 'square') o.spine = 'square';
+  if (!hard && b.binding === 'perfect') o.binding = 'perfect';
+  if (hard && b.board !== 2500) o.board = b.board;
+  if (b.jacket) o.jacket = { flaps: b.flapWidth, case: b.under };
+  else if (!hard && b.flaps) o.flaps = b.flapWidth;
+  if (b.finish !== 'matt') o.finish = b.finish;
+  const fx = b.effects.map(e => fxOut(e, sitePath)).filter(Boolean);
+  if (fx.length) o.effects = fx;
+  for (const k of ['cover', 'ink', 'tint']) {
+    if (proj && b[k] === proj[k]) continue;
+    if (proj?.book && k in proj.book) o[k] = b[k];
+    else lines.push(`"${k}": ${JSON.stringify(b[k])},`);
+  }
+  if (hard && b.endpaper !== DEF.endpaper) o.endpaper = b.endpaper;
+  if (hard && JSON.stringify(b.headband) !== JSON.stringify(DEF.headband)) o.headband = b.headband;
+  for (const k of ART) if (b[k]) o[k] = sitePath(b[k]);
+  if (b.table === 'paper') o.table = 'paper';
+  if (!b.lettering) o.lettering = false;
+  if (b.signature && b.signature !== 16) o.signature = b.signature;
+  Object.assign(o, { pages: b.pages, gsm: b.gsm, vol: b.vol });
+  lines.push(`"book": ${block(o)}`);
+  return lines.join('\n');
+}
+
+// One entry for the project's "images", showing the book as it is now.
+function imageSnippet() {
+  const v = state.view, o = {};
+  if (v.mode !== 'top') {
+    o.view = 'angle';
+    if (v.elevation !== DEF.elevation) o.elevation = v.elevation;
+    if (v.azimuth !== DEF.azimuth) o.azimuth = v.azimuth;
+  }
+  if (v.mode === 'close') Object.assign(o, { focus: v.focus, span: v.span });
+  else if (Math.abs(v.fill[v.mode] - DEF.fill[v.mode]) > 0.004) o.fill = v.fill[v.mode];
+  if (v.turn) o.angle = +(v.turn * Math.PI / 180).toFixed(4);
+  if (v.open) o.open = v.open;
+  return inline({ kind: 'cover', ratio: v.frame, alt: ALT[v.mode], ...(Object.keys(o).length ? { book: o } : {}) });
+}
+
+function writeOut() {
+  $('#out-book').textContent = bookSnippet();
+  $('#out-image').textContent = imageSnippet();
+}
+
+async function copy(id, btn) {
+  const text = $(`#${id}`).textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    btn.textContent = 'Copied';
+  } catch {
+    getSelection().selectAllChildren($(`#${id}`));
+    btn.textContent = 'Selected: press ⌘C';
+  }
+  setTimeout(() => { btn.textContent = 'Copy'; }, 1600);
+}
+
+// ---------- Saving a still ----------
+async function save(btn) {
+  const [a, b] = state.view.frame.split('/').map(Number), long = state.out;
+  const W = a >= b ? long : Math.round(long * a / b), H = a >= b ? Math.round(long * b / a) : long;
+  btn.disabled = true;
+  status('Making the image…');
+  try {
+    const canvas = await stillOf(settings(), W, H, (k, of) => status(`Making the image: ${Math.round(100 * k / of)}%`));
+    if (canvas) {
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+      const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${state.from || 'book'}-${state.view.mode}-${W}x${H}.png` });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      status(`Saved a ${W} × ${H} px image.`);
+    } else status('');
+  } catch (err) {
+    console.error(err);
+    status(`The image couldn’t be made: ${err.message}`);
+  }
+  btn.disabled = false;
+}
+
+// ---------- Opening the book and turning its pages ----------
+// state.view.open: how many turns lie open (0: closed; the front cover is the first).
+const units = () => spreadOf(settings(), 0).units;
+
+// How thick the whole book is: the bulk, with the boards (or cover) either side.
+function wholeBook(b) {
+  const hard = b.format === 'hardback', thick = b.size[2] + (hard ? 2 * (b.board ?? 2500) / 1000 + 0.3 : 0.6);
+  return `The book comes out about ${Math.round(thick * 10) / 10} mm thick.`;
+}
+
+// What the extent comes to in signatures and how thick a leaf is, a word on an
+// unlikely paper; and the pages open now.
+function syncPages() {
+  const b = state.book, sig = b.signature ?? 16, leaves = leavesOf(b), pages = 2 * leaves, n = pages / sig;
+  const sigs = `${n} signature${n === 1 ? '' : 's'} of ${sig}`;
+  $('#extent').textContent = (pages !== b.pages ? `Rounded to whole signatures: ${pages} pages, ${sigs}.` : `${sigs[0].toUpperCase()}${sigs.slice(1)}.`)
+    + ` ${b.gsm} gsm at vol ${b.vol} is ${Math.round(caliperOf(b))} µm a leaf.`
+    + (b.vol > 22 ? ' No paper is that bulky for its weight: check the bulk and the gsm.' : b.vol < 6 ? ' No paper is that thin for its weight: check the bulk and the gsm.' : '');
+  syncOpen();
+}
+function syncOpen() {
+  const v = state.view, n = Math.min(v.open, units());
+  const { left, right } = spreadOf(settings(), n);
+  const num = x => /^\d+$/.test(x ?? '');
+  $('#spread').textContent = n === 0 ? 'Closed' : num(left) && num(right) ? `Pages ${left}–${right}` : [left, right].filter(Boolean).join(' · ');
+  $('#open').textContent = n > 0 ? 'Close' : 'Open';
+  $('#prev').disabled = n === 0;
+  $('#next').disabled = n >= units();
+  root.dataset.open = n > 0 ? 'yes' : 'no';
+  $('#hint').textContent = n > 0 ? HINTS.open : HINTS[v.mode];
+}
+
+// Go to n turns: in an open book the pages turn where they are; opening or closing it rebuilds it.
+function goTo(n) {
+  const v = state.view;
+  n = clamp(Math.round(n), 0, units());
+  if (n === v.open || !canDraw) return;
+  const was = v.open;
+  if (was > 0 && openState(stageEl)) {
+    v.open = n > 0 ? n : was;
+    const go = turnTo(stageEl, n);
+    go.then(() => { if (n === 0) { v.open = 0; syncOpen(); update(true); } });
+    syncOpen();
+    update();
+    return;
+  }
+  v.open = n;
+  syncOpen();
+  update(true);
+}
+
+// ---------- The stage: drag to move round, click to look closer, scroll to zoom, drop a cover ----------
+let drag = null;
+stageEl.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || !canDraw) return;
+  const v = state.view;
+  if (v.open > 0) { // a page to turn?
+    const got = grabLeaf(stageEl, e.clientX, e.clientY);
+    if (got) {
+      drag = { leaf: got.dir, x: e.clientX, y: e.clientY, moved: false };
+      stageEl.setPointerCapture(e.pointerId);
+      return;
+    }
+  }
+  drag = { x: e.clientX, y: e.clientY, moved: false, el: v.elevation, az: v.azimuth, turn: v.turn };
+  stageEl.setPointerCapture(e.pointerId);
+});
+stageEl.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y, v = state.view;
+  if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+  drag.moved = true;
+  if (drag.leaf) { dragLeaf(stageEl, e.clientX); return; }
+  stageEl.classList.add('dragging');
+  if (v.mode === 'top') v.turn = clamp(Math.round((drag.turn - dx * 0.15) * 2) / 2, -180, 180);
+  else {
+    v.azimuth = ((Math.round(drag.az + dx * 0.3) + 540) % 360) - 180;
+    v.elevation = clamp(Math.round(drag.el + dy * 0.25), 5, 85);
+  }
+  syncCamera();
+  update();
+});
+const endDrag = e => {
+  if (drag?.leaf) { // let the page go: it carries on over, or falls back; a click turns it
+    const d = drag;
+    drag = null;
+    const settled = dropLeaf(stageEl);
+    if (!d.moved) goTo(state.view.open + d.leaf);
+    else settled.then(n => {
+      if (n == null) return;
+      if (n === 0) { state.view.open = 0; syncOpen(); update(true); return; }
+      state.view.open = n; syncOpen(); update();
+    });
+    return;
+  }
+  if (drag && !drag.moved && e.type === 'pointerup') lookAt(e.clientX, e.clientY);
+  drag = null;
+  stageEl.classList.remove('dragging');
+};
+stageEl.addEventListener('pointerup', endDrag);
+stageEl.addEventListener('pointercancel', endDrag);
+
+function lookAt(x, y) {
+  const at = pointOn(stageEl, x, y);
+  if (!at) return;
+  state.view.focus = at;
+  setMode('close');
+  update(true);
+}
+
+stageEl.addEventListener('wheel', e => {
+  if (!canDraw) return;
+  e.preventDefault();
+  const v = state.view, f = Math.exp(-e.deltaY * 0.0015);
+  if (v.mode === 'close') v.span = clamp(Math.round(v.span / f), 12, 200);
+  else v.fill[v.mode] = +clamp(v.fill[v.mode] * f, 0.3, 0.98).toFixed(3);
+  syncCamera();
+  update();
+}, { passive: false });
+
+// Dropped files: on a slot, into it; on the book, as its front cover; anywhere else, ignored.
+document.addEventListener('dragover', e => {
+  e.preventDefault();
+  for (const el of $$('.drop-over')) el.classList.remove('drop-over');
+  e.target.closest?.('.slot, .stage')?.classList.add('drop-over');
+});
+document.addEventListener('dragleave', e => { if (!e.relatedTarget) for (const el of $$('.drop-over')) el.classList.remove('drop-over'); });
+document.addEventListener('drop', e => {
+  e.preventDefault();
+  for (const el of $$('.drop-over')) el.classList.remove('drop-over');
+  const file = e.dataTransfer?.files[0], slot = e.target.closest?.('.slot');
+  if (!file) return;
+  if (slot) setFile(slot.dataset.slot, file);
+  else if (e.target.closest?.('.stage')) setFile('coverSrc', file);
+});
+
+// ---------- Start ----------
+let canDraw = false;
+
+async function start() {
+  canDraw = supported();
+  if (!canDraw) stageEl.insertAdjacentHTML('beforeend', '<p class="stage-message">This browser can’t draw the book in 3D.</p>');
+
+  try { projects = (await (await fetch('/content/projects.json')).json()).projects; } catch { projects = []; }
+  const count = {};
+  for (const p of projects) count[p.title] = (count[p.title] ?? 0) + 1;
+  field('from')[0].replaceChildren(
+    new Option('A blank book', ''),
+    ...projects.map(p => new Option(count[p.title] > 1 ? `${p.title} (${p.slug})` : p.title, p.slug)),
+  );
+  field('trim')[0].replaceChildren(...TRIMS.map(([name, w, h], i) => new Option(name ? `${name}, ${w} × ${h}` : `${w} × ${h}`, i)), new Option('Custom', 'custom'));
+
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(KEY)); } catch { /* start afresh */ }
+  if (saved?.book && saved.view) {
+    state = { from: saved.from ?? '', book: bookFrom(saved.book), view: { ...freshView(), ...saved.view, fill: { ...DEF.fill, ...saved.view.fill } }, out: saved.out ?? 3200 };
+  } else state = { from: projects[0]?.slug ?? '', book: presetBook(projects[0]?.slug), view: freshView(), out: 3200 };
+
+  // Bring back the images dropped in last time, and forget any no longer used.
+  try {
+    const used = slotsInUse();
+    for (const k of await store.keys()) {
+      if (!used.has(k)) { store.del(k).catch(() => {}); continue; }
+      const rec = await store.get(k);
+      if (rec?.blob) files[k] = { name: rec.name, url: URL.createObjectURL(rec.blob) };
+    }
+  } catch { /* no storage: images last until the page is closed */ }
+  for (const k of ART) if (state.book[k]?.startsWith('file:') && !files[state.book[k].slice(5)]) delete state.book[k];
+  for (const e of state.book.effects) if (e.src?.startsWith('file:') && !files[e.src.slice(5)]) delete e.src;
+
+  root.addEventListener('input', onInput);
+  root.addEventListener('change', e => { if (e.target.type === 'file' && e.target.files[0]) { setFile(e.target.closest('.slot').dataset.slot, e.target.files[0]); e.target.value = ''; } });
+  root.addEventListener('click', e => {
+    const t = e.target.closest('button');
+    if (!t) return;
+    if (t.matches('.slot-clear')) clearSlot(t.closest('.slot').dataset.slot);
+    else if (t.matches('.fx-remove')) removeEffect(t.closest('.fx').dataset.id);
+    else if (t.dataset.add) addEffect(t.dataset.add);
+    else if (t.dataset.copy) copy(t.dataset.copy, t);
+    else if (t.id === 'reset') chooseBook(state.from);
+    else if (t.id === 'reset-camera') { Object.assign(state.view, { elevation: DEF.elevation, azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span }); syncCamera(); update(); }
+    else if (t.id === 'save') save(t);
+    else if (t.id === 'open') goTo(state.view.open > 0 ? 0 : 1);
+    else if (t.id === 'prev') goTo(state.view.open - 1);
+    else if (t.id === 'next') goTo(state.view.open + 1);
+  });
+  $('#panel').addEventListener('submit', e => e.preventDefault());
+  document.addEventListener('keydown', e => {
+    if (e.target.closest?.('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'ArrowRight') { e.preventDefault(); goTo(state.view.open + 1); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); goTo(state.view.open - 1); }
+  });
+
+  syncForm();
+  update(true);
+}
+
+start();
