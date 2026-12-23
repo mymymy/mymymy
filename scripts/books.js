@@ -2182,6 +2182,32 @@ async function makeOpenBook(p, w, h, d) {
     else for (const m of bands) { m.geometry.dispose(); m.geometry = geo; }
   };
   const threadMat = new THREE.MeshStandardMaterial({ color: '#ece6d6', roughness: 0.7 });
+
+  // ----- The fold at the bottom of the gutter, joining the two pages showing (leaves kL and kR): each
+  // carries on down from its root, round, and up into the other. Inside a signature it's paper: at
+  // the middle, the one sheet the two pages are halves of; elsewhere, the left or right page turning
+  // under the closed sheets on the other side. Between signatures, the glue between their backs.
+  const foldMats = {
+    paper: new THREE.MeshStandardMaterial({ color: '#f7f3ea', roughness: 0.88, side: THREE.DoubleSide }),
+    glue: new THREE.MeshStandardMaterial({ color: '#eeede7', roughness: 0.6, side: THREE.DoubleSide }),
+    endpaper: new THREE.MeshStandardMaterial({ color: endpaper, roughness: 0.9, side: THREE.DoubleSide }),
+  };
+  let fold = null;
+  const buildFold = (kL, kR) => {
+    const cL = curves[kL], cR = curves[kR];
+    if (!cL || !cR || Math.hypot(cR[0] - cL[0], cR[1] - cL[1]) < 1e-3 * MM) { if (fold) fold.visible = false; return; }
+    const PL = [cL[0], cL[1]], PR = [cR[0], cR[1]];
+    const unit = (x, z) => { const q = Math.hypot(x, z) || 1; return [x / q, z / q]; };
+    const tL = unit(cL[0] - cL[2], cL[1] - cL[3]), tR = unit(cR[2] - cR[0], cR[3] - cR[1]); // into the gutter; out of it
+    const pts = hermite(PL, tL, PR, tR, 14, [], 0.8);
+    const geo = strip(pts, 2 * Ye, pts.map((_, i) => i / (pts.length - 1)), [L0.n[0], L0.n[1]]);
+    const a = leaves[kL], b = leaves[kR];
+    const mat = a.ep || b.ep ? foldMats.endpaper
+      : p.binding !== 'perfect' || hard ? (b.j % lps === 0 ? foldMats.glue : foldMats.paper) : foldMats.glue;
+    if (fold) { fold.geometry.dispose(); fold.geometry = geo; fold.material = mat; fold.visible = true; }
+    else fold = add(new THREE.Mesh(geo, mat));
+  };
+  let L0 = null; // the layout the fold was last built in
   let threads = [];
   const buildThread = (L, k) => { // sewing showing along the fold between block leaves k - 1 and k
     for (const m of threads) { m.geometry.dispose(); g.remove(m); }
@@ -2219,6 +2245,7 @@ async function makeOpenBook(p, w, h, d) {
     if (ti >= 0) thL += leaves[ti].th * ease(tt);
     const f = thL / total;
     const L = layout(f);
+    L0 = L;
     const cover = i === 0 && moving ? ease(tt) : at >= 1 ? 1 : 0;
     const FF = frameOf(L.thOpen * cover, L.A, true), FB = frameOf(L.thB, L.B, false);
     place(boardF, FF, O0F, true);
@@ -2259,6 +2286,17 @@ async function makeOpenBook(p, w, h, d) {
       const F = k < leftEnd ? FF : FB, wgt = wgts[k];
       const T0 = [L.n[0] * (1 - wgt) + F.ex[0] * wgt, L.n[1] * (1 - wgt) + F.ex[1] * wgt], tl = Math.hypot(...T0) || 1;
       rest(rootOf(k), [T0[0] / tl, T0[1] / tl], F, lvls[k], curves[k], gms[k]);
+      // A lifted leaf still starts from the spine, where its fold is: what lifts it (the sheets wrapped
+      // under it, or its signature leaning away) shows in the head and tail between.
+      if (liftOf(k) > 0) { const S0 = L.S(leaves[k].u); curves[k][0] = S0[0]; curves[k][1] = S0[1]; }
+    }
+    // Inside a signature the two pages showing leave the spine together: halves of the one sheet at
+    // its middle, or one turning in under the closed sheets beside the other. (Between signatures,
+    // they're two signatures' outer leaves, with glue between.)
+    const kL = leftEnd - 1, kR = leftEnd;
+    if (ti < 0 && leaves[kL]?.j != null && leaves[kR]?.j != null && leaves[kR].j % lps !== 0) {
+      const a = L.S(leaves[kL].u), b = L.S(leaves[kR].u), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      for (const k of [kL, kR]) { curves[k][0] = m[0]; curves[k][1] = m[1]; }
     }
 
     // The block's faces.
@@ -2297,6 +2335,7 @@ async function makeOpenBook(p, w, h, d) {
     showSheet(leftTop, leftEnd > 0 ? leftEnd - 1 : -1);
     if (rightTop.k >= 0) fillSheet(rightTop, curves[rightTop.k]);
     if (leftTop.k >= 0) fillSheet(leftTop, curves[leftTop.k]);
+    buildFold(ti < 0 ? leftTop.k : -1, rightTop.k);
     showSheet(turning, ti);
     if (ti >= 0) {
       // Its two rests: on top of the right stack, and on top of the left; between them, each point's
