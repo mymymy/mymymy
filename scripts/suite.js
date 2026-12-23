@@ -37,7 +37,7 @@ let projects = [], state, files = {}; // files: slot → { name, url } for image
 function bookFrom(src) {
   const jk = src.jacket && typeof src.jacket === 'object' ? src.jacket : {};
   const b = {
-    spine: 'round', board: 2500, finish: 'matt', endpaper: DEF.endpaper, headband: DEF.headband, table: 'plain', lettering: true, signature: 16, pages: null, binding: 'sewn',
+    spine: 'round', board: 2500, finish: 'matt', endpaper: DEF.endpaper, headband: DEF.headband, table: 'plain', lettering: true, signature: 16, pages: null, binding: 'sewn', card: 'white', scored: true,
     ...structuredClone(src),
     effects: [].concat(src.effects ?? []).map(fxIn),
     jacket: !!src.jacket, flaps: !!src.flaps,
@@ -111,6 +111,7 @@ function settings() {
   if (b.finish !== 'matt') p.finish = b.finish;
   if (hard) Object.assign(p, { spine: b.spine, board: b.board, endpaper: b.endpaper, headband: b.headband });
   else if (b.binding === 'perfect') p.binding = 'perfect';
+  if (!hard) { if (b.card === 'dyed') p.card = 'dyed'; if (!b.scored) p.scored = false; }
   if (b.jacket) p.jacket = { flaps: b.flapWidth, case: b.under };
   else if (!hard && b.flaps) p.flaps = b.flapWidth;
   if (b.table === 'paper') p.table = 'paper';
@@ -264,10 +265,11 @@ function syncForm() {
   setVal('jacket', root.dataset.jacket);
   setVal('flaps', root.dataset.flaps);
   setVal('flapWidth', b.flapWidth);
+  setVal('scored', b.scored ? 'on' : 'off');
   setVal('under', b.under);
   setVal('board', String(b.board));
   setVal('from', state.from);
-  for (const k of ['title', 'publisher', 'format', 'spine', 'binding', 'finish', 'cover', 'ink', 'endpaper', 'tint']) setVal(k, b[k]);
+  for (const k of ['title', 'publisher', 'format', 'spine', 'binding', 'card', 'finish', 'cover', 'ink', 'endpaper', 'tint']) setVal(k, b[k]);
   setVal('lettering', b.lettering);
   setVal('paper', b.table === 'paper');
   // With no headband, the colours it had are kept (hbKept) for when it's put back.
@@ -361,7 +363,8 @@ function onInput(e) {
   const b = state.book, v = state.view, val = el.type === 'checkbox' ? el.checked : el.value;
   switch (el.name) {
     case 'from': return chooseBook(val);
-    case 'title': case 'publisher': case 'cover': case 'ink': case 'endpaper': case 'tint': case 'spine': case 'binding': case 'finish': b[el.name] = val; break;
+    case 'title': case 'publisher': case 'cover': case 'ink': case 'endpaper': case 'tint': case 'spine': case 'binding': case 'card': case 'finish': b[el.name] = val; break;
+    case 'scored': b.scored = val === 'on'; break;
     case 'lettering': b.lettering = val; break;
     case 'format': b.format = val; root.dataset.format = val; renderEffects(); break; // renderEffects also relabels the slots
     case 'jacket': case 'flaps': b[el.name] = val === 'on'; root.dataset[el.name] = val; renderEffects(); break;
@@ -507,6 +510,8 @@ function bookSnippet() {
   o.size = b.size;
   if (hard && b.spine === 'square') o.spine = 'square';
   if (!hard && b.binding === 'perfect') o.binding = 'perfect';
+  if (!hard && b.card === 'dyed') o.card = 'dyed';
+  if (!hard && !b.scored) o.scored = false;
   if (hard && b.board !== 2500) o.board = b.board;
   if (b.jacket) o.jacket = { flaps: b.flapWidth, case: b.under };
   else if (!hard && b.flaps) o.flaps = b.flapWidth;

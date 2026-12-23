@@ -904,6 +904,17 @@ const CARD = 0.4 * MM;                // a paperback's cover
 // A paperback cover's hinge score: PB_SCORE from the spine, a groove SCORE_W either side of its middle,
 // pressed SCORE_D deep at the middle; scoreGroove(dx): how deep, dx from the middle.
 const PB_SCORE = 6 * MM, SCORE_W = 0.6 * MM, SCORE_D = 0.15 * MM;
+const scoreOf = p => p.scored === false ? null : PB_SCORE; // "scored": false for a cover with no hinge scores
+// A paperback cover's card, where it isn't printed: its cut edges and its inside. White through,
+// the edges a shade darker than the leaves beside them; or (rarely) dyed through in the cover colour,
+// with "card": "dyed", the cut edges a touch deeper than its faces.
+const cardMats = p => {
+  const dyed = p.card === 'dyed' && p.cover;
+  return {
+    edge: new THREE.MeshStandardMaterial({ color: dyed ? new THREE.Color(p.cover).multiplyScalar(0.88) : '#ece8df', roughness: 0.85 }),
+    inside: new THREE.MeshStandardMaterial({ color: dyed ? p.cover : '#f1ece1', roughness: 0.92 }),
+  };
+};
 const scoreGroove = dx => { const q = Math.abs(dx) / SCORE_W; return q < 1 ? SCORE_D * (1 - q * q) ** 2 : 0; };
 const BLOCK_GAP = 0.15 * MM;          // a hardback's text block to the inside of its boards
 const boardOf = p => Math.min(4, Math.max(1, (p.board ?? 2500) / 1000)) * MM; // greyboard, given in microns: usually 2000 or 3000
@@ -1084,10 +1095,8 @@ function studioFor(p) {
 async function makePaperback(p, add, w, h, d, { flaps = 0, inset = 0 } = {}) {
   const t = CARD;
   const lift = x => 0.35 * ((x + w / 2) / w) ** 2 * MM; // the front cover lifts a little towards the fore-edge
-  const shape = { w, h, t, X: w / 2, zFace: d / 2, H: h / 2, spine: (s, bow) => squareBack(-w / 2, 0.6 * MM, d / 2, s, bow), lift, flapMin: -w / 2 + 8 * MM, score: PB_SCORE };
-  // The card is white through: its cut edges show white, a shade darker than the leaves beside them.
-  const edgeMat = new THREE.MeshStandardMaterial({ color: '#ece8df', roughness: 0.85 });
-  const inner = new THREE.MeshStandardMaterial({ color: '#f1ece1', roughness: 0.92 });
+  const shape = { w, h, t, X: w / 2, zFace: d / 2, H: h / 2, spine: (s, bow) => squareBack(-w / 2, 0.6 * MM, d / 2, s, bow), lift, flapMin: -w / 2 + 8 * MM, score: scoreOf(p) };
+  const { edge: edgeMat, inside: inner } = cardMats(p);
   await makeWrapper(p, add, shape, flaps
     // Folded back on itself at each fore-edge: a sheet t thick round a "board" of two thicknesses.
     ? { T: t, tb: 2 * t, s: -t / 2, sIn: -t / 2, Hh: h / 2, F: flaps, inside: inner, edge: edgeMat }
@@ -2001,13 +2010,13 @@ async function makeOpenBook(p, w, h, d) {
   } else {
     const arts = await Promise.all(['front', 'spine', 'back'].map(side => coverTexture(p, side, w, h, d)));
     paperMats = arts.map(a => surfaceMat(p, a.map, 1, 1, a.fin));
-    const inner = new THREE.MeshStandardMaterial({ color: '#f1ece1', roughness: 0.92 });
-    const edge = cardEdge = new THREE.MeshStandardMaterial({ color: '#ece8df', roughness: 0.85 }); // the card's cut edges, white through
+    const { inside: inner, edge } = cardMats(p);
+    cardEdge = edge;
     // Each cover, scored for its hinge as the closed book's is (makeWrapper): its columns of vertices
     // close together across the score, and pressed in there.
-    const Wc = X - xc, xh = -X + PB_SCORE, cols = [];
+    const Wc = X - xc, score = scoreOf(p), xh = -X + (score ?? 0), cols = [];
     for (let i = 0; i <= 40; i++) cols.push(xc + Wc * i / 40);
-    for (let k = -4; k <= 4; k++) cols.push(xh + k * SCORE_W / 4);
+    if (score != null) for (let k = -4; k <= 4; k++) cols.push(xh + k * SCORE_W / 4);
     cols.sort((a, b) => a - b);
     for (let i = cols.length - 1; i > 0; i--) if (cols[i] - cols[i - 1] < 0.05 * MM) cols.splice(i, 1);
     const N = cols.length - 1;
@@ -2019,7 +2028,7 @@ async function makeOpenBook(p, w, h, d) {
         const f0 = (pos.getX(i) - xc) / Wc, x = cols[Math.round(f0 * N)], f1 = (x - xc) / Wc;
         if (Math.abs(nrm.getZ(i)) > 0.5) uv.setX(i, uv.getX(i) + (f1 - f0) * Math.sign(nrm.getZ(i)));
         pos.setX(i, x);
-        pos.setZ(i, pos.getZ(i) + inward * scoreGroove(x - xh));
+        if (score != null) pos.setZ(i, pos.getZ(i) + inward * scoreGroove(x - xh));
       }
       geo.computeVertexNormals();
       return geo;
