@@ -1,0 +1,691 @@
+{
+  "_readme": "Edit this file, then run `node build.mjs`. Every 'cover' image is drawn as a 3D book from the project's \"book\" settings: format (hardback or paperback), size [width, height, thickness] in mm, finish (\"matt\" laminate, the default; \"gloss\" laminate; \"soft-touch\"; \"uncoated\" paper; or \"cloth\"), effects (special finishes: a list of {\"type\": \"foil\" | \"emboss\" | \"deboss\" | \"varnish\", with either \"on\": \"title\" | \"publisher\" | \"lettering\" for the placeholder lettering, or \"src\": a mask image, black where the finish goes, the size of the art, with \"panel\": \"front\" | \"spine\" | \"back\" | \"wrap\"; foil takes \"colour\" (gold, silver, copper, bronze, rose or a hex) and \"matt\": true; emboss and deboss take \"depth\" in mm and \"blind\": true; varnish takes \"raised\": true. e.g. \"effects\": [{\"type\": \"foil\", \"on\": \"title\", \"colour\": \"gold\"}]), and for hardbacks spine (\"round\", the default, or \"square\") headband (one colour, or two that alternate, e.g. [\"#161513\", \"#f4f0e8\"], or false for none, leaving the glued folds of the signatures bare) and endpaper (a colour). The pages: pages (the extent; left out, it follows the bulk) printed in signatures of 8, 16 (the default) or 32 pages (\"signature\": 32). To show the book open, add \"open\": n to an image's \"book\": how many leaves are turned, counting the front cover as the first (1 shows the endpapers, 2 the first page; the suite shows the pages for each); an open book is drawn without its jacket. A hardback's case is printed from one sheet: give art for the whole sheet with \"wrapSrc\" (it fills back cover, spine, front cover and the turn-ins all round), or per panel with coverSrc / spineSrc / backSrc (mirrored out into the turn-ins). A paperback can have \"wrapSrc\" too: back cover, spine and front cover in one, with or without bleed. For a three-quarter view instead of top-down, add \"view\": \"angle\" to an image's \"book\" (tune with \"elevation\" and \"azimuth\" in degrees); for a close-up, also give \"focus\": [x, y, z], the point to aim at in mm from the middle of the book (x towards the fore-edge, y towards the head, z towards the front cover), and \"span\", how many mm the frame shows top to bottom. Give it real artwork with \"coverSrc\": \"/images/<slug>/front.jpg\" (and optionally \"spineSrc\", \"backSrc\") inside \"book\". To use a photograph instead of a 3D book, add \"src\" to the image itself. Projects with \"draft\": true are marked Draft.",
+  "projects": [
+    {
+      "slug": "thames-hudson-01",
+      "draft": true,
+      "title": "Thames & Hudson title",
+      "publisher": "Thames & Hudson",
+      "year": "2025",
+      "role": "Art direction and design",
+      "size": "large",
+      "tint": "#d9d2c3",
+      "cover": "#2b2a27",
+      "ink": "#f4ecdc",
+      "summary": "One-line description of the book and what you did on it.",
+      "body": [
+        "A short paragraph about the brief, the idea, and the result. Mention the team you led, the production finishes, and anything the book won or how it sold."
+      ],
+      "colophon": [
+        [
+          "Publisher",
+          "Thames & Hudson"
+        ],
+        [
+          "Role",
+          "Art direction and design"
+        ],
+        [
+          "Date",
+          "2025"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        },
+        {
+          "kind": "cover",
+          "ratio": "3/2",
+          "alt": "The spine and tail, showing the tailband",
+          "book": {
+            "view": "angle"
+          }
+        },
+        {
+          "kind": "cover",
+          "ratio": "3/2",
+          "alt": "Detail of the tail: the headband glued to the rounded spine, the signatures, and the case paper turned over the board edges",
+          "book": {
+            "view": "angle",
+            "focus": [-100, -138, 0],
+            "span": 75
+          }
+        },
+        {
+          "kind": "spread",
+          "ratio": "16/9",
+          "alt": "Spread"
+        },
+        {
+          "kind": "spread",
+          "ratio": "3/2",
+          "alt": "Spread",
+          "pair": true
+        },
+        {
+          "kind": "detail",
+          "ratio": "3/2",
+          "alt": "Detail",
+          "pair": true
+        }
+      ],
+      "book": {
+        "format": "hardback",
+        "size": [
+          240,
+          300,
+          26.5
+        ],
+        "headband": [
+          "#232a45",
+          "#e3c27a"
+        ],
+        "wrapSrc": "/images/thames-hudson-01/wheat-field-with-cypresses.jpg",
+        "endpaper": "#2d3757",
+        "ink": "#1b2226",
+        "effects": [{"type": "emboss", "on": "title"}]
+      }
+    },
+    {
+      "slug": "japanese-short-stories",
+      "title": "The Penguin Book of Japanese Short Stories",
+      "publisher": "Penguin Classics",
+      "year": "2018",
+      "role": "Cover design",
+      "size": "small",
+      "tint": "#e6e0d6",
+      "cover": "#e7e0dd",
+      "ink": "#161513",
+      "summary": "A defining collection of short stories from nineteenth-, twentieth- and twenty-first-century Japan.",
+      "body": [
+        "I’ve long loved the work of the artist Hiroyuki Izutsu, and this painting in particular, and was delighted to use it on the cover.",
+        "The jacket is printed CMYK plus two Pantones on Colorplan Bright White."
+      ],
+      "colophon": [
+        [
+          "Editor",
+          "Jay Rubin"
+        ],
+        [
+          "Introduction",
+          "Haruki Murakami"
+        ],
+        [
+          "Illustration",
+          "Hiroyuki Izutsu"
+        ],
+        [
+          "Type",
+          "Akzidenz Grotesk"
+        ],
+        [
+          "Publisher",
+          "Penguin Classics"
+        ],
+        [
+          "ISBN",
+          "9780141395623"
+        ],
+        [
+          "Date",
+          "June 2018"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        },
+        {
+          "kind": "detail",
+          "ratio": "3/2",
+          "alt": "Jacket detail",
+          "pair": true
+        },
+        {
+          "kind": "detail",
+          "ratio": "3/2",
+          "alt": "Spine",
+          "pair": true
+        }
+      ],
+      "book": {
+        "format": "hardback",
+        "size": [
+          155,
+          234,
+          34.5
+        ],
+        "coverSrc": "/images/japanese-short-stories/front.jpg",
+        "backSrc": "/images/japanese-short-stories/back.jpg"
+      }
+    },
+    {
+      "slug": "contemporary-british-short-story",
+      "title": "The Penguin Book of the Contemporary British Short Story",
+      "publisher": "Penguin Classics",
+      "year": "2018",
+      "role": "Cover design",
+      "size": "small",
+      "tint": "#ece6d8",
+      "cover": "#ecb923",
+      "ink": "#161513",
+      "summary": "The third and final volume of Philip Hensher’s British short story anthologies.",
+      "body": [
+        "This volume gathers the best short fiction of the last twenty years. The cover typography is matte black foil stamped onto bright yellow cloth."
+      ],
+      "colophon": [
+        [
+          "Editor",
+          "Philip Hensher"
+        ],
+        [
+          "Type",
+          "Johnston"
+        ],
+        [
+          "Publisher",
+          "Penguin Classics"
+        ],
+        [
+          "ISBN",
+          "9780241347461"
+        ],
+        [
+          "Date",
+          "October 2018"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        },
+        {
+          "kind": "detail",
+          "ratio": "16/9",
+          "alt": "Foil on cloth, detail"
+        }
+      ],
+      "book": {
+        "format": "hardback",
+        "size": [
+          154,
+          234,
+          40.5
+        ],
+        "finish": "cloth",
+        "coverSrc": "/images/contemporary-british-short-story/front.jpg",
+        "backSrc": "/images/contemporary-british-short-story/back.jpg"
+      }
+    },
+    {
+      "slug": "penguin-classics-book",
+      "title": "The Penguin Classics Book",
+      "publisher": "Penguin Classics",
+      "year": "2018",
+      "role": "Design",
+      "size": "large",
+      "tint": "#e7dccb",
+      "cover": "#dc2302",
+      "ink": "#161513",
+      "summary": "A richly detailed 500-page hardback cataloguing every Penguin Classic in print.",
+      "body": [
+        "The book was designed in a whirlwind three-month period, including time spent in the Penguin Archive photographing near-endless stacks of books.",
+        "Densely packed with information, the pages are built on a twelve-column grid. Colour, typography, photography and layout separate the many levels of information, so an extremely complex hierarchy is effortless to navigate."
+      ],
+      "colophon": [
+        [
+          "Publisher",
+          "Penguin Classics"
+        ],
+        [
+          "Format",
+          "500-page hardback"
+        ],
+        [
+          "Date",
+          "2018"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "The Penguin Classics Book, cover"
+        },
+        {
+          "kind": "spread",
+          "ratio": "16/9",
+          "alt": "Part opener: The Ancient World",
+          "src": "/images/penguin-classics-book/spread-00.jpg"
+        },
+        {
+          "kind": "spread",
+          "ratio": "3/2",
+          "alt": "Part opener: Early Modern Europe",
+          "pair": true,
+          "src": "/images/penguin-classics-book/spread-130.jpg"
+        },
+        {
+          "kind": "spread",
+          "ratio": "3/2",
+          "alt": "Part opener: The Industrial Age",
+          "pair": true,
+          "src": "/images/penguin-classics-book/spread-188.jpg"
+        },
+        {
+          "kind": "detail",
+          "ratio": "16/9",
+          "alt": "Photography in the Penguin Archive"
+        }
+      ],
+      "book": {
+        "format": "hardback",
+        "size": [
+          194,
+          250,
+          34.5
+        ],
+        "coverSrc": "/images/penguin-classics-book/front.jpg"
+      }
+    },
+    {
+      "slug": "thames-hudson-02",
+      "draft": true,
+      "title": "Thames & Hudson title",
+      "publisher": "Thames & Hudson",
+      "year": "2024",
+      "role": "Art direction",
+      "size": "medium",
+      "tint": "#c9d0cc",
+      "cover": "#8a3b2a",
+      "ink": "#f3e7d8",
+      "summary": "One-line description of the book and what you did on it.",
+      "body": [
+        "A short paragraph about the project."
+      ],
+      "colophon": [
+        [
+          "Publisher",
+          "Thames & Hudson"
+        ],
+        [
+          "Role",
+          "Art direction"
+        ],
+        [
+          "Date",
+          "2024"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        },
+        {
+          "kind": "spread",
+          "ratio": "16/9",
+          "alt": "Spread"
+        }
+      ],
+      "book": {
+        "format": "hardback",
+        "size": [
+          230,
+          290,
+          22.5
+        ],
+        "finish": "uncoated",
+        "effects": [{"type": "deboss", "on": "title"}]
+      }
+    },
+    {
+      "slug": "statistics-without-tears",
+      "title": "Statistics without Tears",
+      "publisher": "Penguin",
+      "year": "2018",
+      "role": "Cover design",
+      "size": "medium",
+      "tint": "#dfe3dc",
+      "cover": "#f5ece3",
+      "ink": "#161513",
+      "summary": "A new cover for a surprise bestseller, in print for over thirty years.",
+      "body": [
+        "The brief was to channel the original 1980s cover, which supposedly resembles a face (I can’t see it). I made a new typographic illustration, building a face from symbols commonly found in statistical calculations."
+      ],
+      "colophon": [
+        [
+          "Type",
+          "Futura EF, Baskerville"
+        ],
+        [
+          "Publisher",
+          "Penguin"
+        ],
+        [
+          "ISBN",
+          "9780141987491"
+        ],
+        [
+          "Date",
+          "July 2018"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        },
+        {
+          "kind": "cover",
+          "ratio": "3/2",
+          "alt": "New cover",
+          "pair": true
+        },
+        {
+          "kind": "cover",
+          "ratio": "3/2",
+          "alt": "Original 1980s cover",
+          "pair": true,
+          "book": {
+            "coverSrc": "/images/statistics-without-tears/original-1980s.jpg",
+            "size": [
+              127,
+              198,
+              13.2
+            ]
+          }
+        }
+      ],
+      "book": {
+        "format": "paperback",
+        "size": [
+          128,
+          198,
+          13.2
+        ],
+        "coverSrc": "/images/statistics-without-tears/front.jpg"
+      }
+    },
+    {
+      "slug": "thames-hudson-03",
+      "draft": true,
+      "title": "Thames & Hudson title",
+      "publisher": "Thames & Hudson",
+      "year": "2024",
+      "role": "Art direction and design",
+      "size": "small",
+      "tint": "#d6d9df",
+      "cover": "#24324a",
+      "ink": "#e8e4da",
+      "summary": "One-line description of the book and what you did on it.",
+      "body": [
+        "A short paragraph about the project."
+      ],
+      "colophon": [
+        [
+          "Publisher",
+          "Thames & Hudson"
+        ],
+        [
+          "Date",
+          "2024"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        },
+        {
+          "kind": "spread",
+          "ratio": "16/9",
+          "alt": "Spread"
+        }
+      ],
+      "book": {
+        "format": "hardback",
+        "size": [
+          210,
+          270,
+          18.5
+        ],
+        "finish": "gloss",
+        "effects": [{"type": "foil", "on": "lettering", "colour": "gold"}]
+      }
+    },
+    {
+      "slug": "prose-poem",
+      "title": "The Penguin Book of the Prose Poem",
+      "publisher": "Penguin Classics",
+      "year": "2018",
+      "role": "Cover design",
+      "size": "small",
+      "tint": "#e4e1da",
+      "cover": "#f9f5f1",
+      "ink": "#161513",
+      "summary": "A cover that features just that: a prose poem.",
+      "body": [
+        "The first edition carries ‘A Supermarket in California’ by Allen Ginsberg. It was replaced by Arthur Rimbaud’s ‘After the Flood’ for the second edition."
+      ],
+      "colophon": [
+        [
+          "Editor",
+          "Jeremy Noel-Tod"
+        ],
+        [
+          "Type",
+          "Masqualero"
+        ],
+        [
+          "Publisher",
+          "Penguin Classics"
+        ],
+        [
+          "ISBN",
+          "9780241285794"
+        ],
+        [
+          "Date",
+          "November 2018"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "First edition cover"
+        },
+        {
+          "kind": "cover",
+          "ratio": "3/2",
+          "alt": "First edition",
+          "pair": true
+        },
+        {
+          "kind": "cover",
+          "ratio": "3/2",
+          "alt": "Second edition",
+          "pair": true
+        }
+      ],
+      "book": {
+        "format": "hardback",
+        "size": [
+          147,
+          234,
+          30.5
+        ],
+        "coverSrc": "/images/prose-poem/front.jpg",
+        "backSrc": "/images/prose-poem/back.jpg"
+      }
+    },
+    {
+      "slug": "b-is-for-bauhaus",
+      "title": "B is for Bauhaus",
+      "publisher": "Penguin",
+      "year": "2015",
+      "role": "Cover design",
+      "size": "small",
+      "tint": "#e9e5dc",
+      "cover": "#f7f3f0",
+      "ink": "#161513",
+      "summary": "Typographic cover for Deyan Sudjic’s collection of essays.",
+      "body": [
+        "A typographic cover for a collection of essays by Deyan Sudjic, then director of the Design Museum."
+      ],
+      "colophon": [
+        [
+          "Author",
+          "Deyan Sudjic"
+        ],
+        [
+          "Type",
+          "Akzidenz Grotesk"
+        ],
+        [
+          "Publisher",
+          "Penguin"
+        ],
+        [
+          "ISBN",
+          "9780718199517"
+        ],
+        [
+          "Date",
+          "March 2015"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        }
+      ],
+      "book": {
+        "format": "paperback",
+        "size": [
+          120,
+          198,
+          17.2
+        ],
+        "coverSrc": "/images/b-is-for-bauhaus/front.jpg"
+      }
+    },
+    {
+      "slug": "the-language-of-cities",
+      "title": "The Language of Cities",
+      "publisher": "Penguin",
+      "year": "2017",
+      "role": "Cover design",
+      "size": "medium",
+      "tint": "#e2e0dc",
+      "cover": "#f8f3ef",
+      "ink": "#161513",
+      "summary": "Paperback cover for Deyan Sudjic’s book on the forces that shape cities.",
+      "body": [
+        "The cover owes a grateful nod to Yes Studio and their design for Deyan’s previous book, The Language of Things."
+      ],
+      "colophon": [
+        [
+          "Author",
+          "Deyan Sudjic"
+        ],
+        [
+          "Type",
+          "Akzidenz Grotesk"
+        ],
+        [
+          "Publisher",
+          "Penguin"
+        ],
+        [
+          "ISBN",
+          "9780141980591"
+        ],
+        [
+          "Date",
+          "July 2017"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        }
+      ],
+      "book": {
+        "format": "paperback",
+        "size": [
+          120,
+          198,
+          13.2
+        ],
+        "coverSrc": "/images/the-language-of-cities/front.jpg"
+      }
+    },
+    {
+      "slug": "shakespeares-sonnets",
+      "title": "Shakespeare’s Sonnets",
+      "publisher": "Penguin Classics",
+      "year": "2015",
+      "role": "Cover design",
+      "size": "medium",
+      "tint": "#2e2e2d",
+      "cover": "#f8f3ee",
+      "ink": "#161513",
+      "summary": "An inexpensive A-format paperback with a type-only cover.",
+      "body": [
+        "Printed in two colours on Colorplan Bright White."
+      ],
+      "colophon": [
+        [
+          "Type",
+          "Knockout"
+        ],
+        [
+          "Publisher",
+          "Penguin Classics"
+        ],
+        [
+          "ISBN",
+          "9780141396224"
+        ],
+        [
+          "Date",
+          "March 2015"
+        ]
+      ],
+      "images": [
+        {
+          "kind": "cover",
+          "ratio": "4/3",
+          "alt": "Cover"
+        }
+      ],
+      "book": {
+        "format": "paperback",
+        "size": [
+          111,
+          181,
+          9.2
+        ],
+        "coverSrc": "/images/shakespeares-sonnets/front.jpg",
+        "finish": "uncoated",
+        "table": "paper"
+      }
+    }
+  ]
+}
