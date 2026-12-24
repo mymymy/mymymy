@@ -1876,15 +1876,27 @@ async function makeOpenBook(p, w, h, d) {
   // (the rounded back gives), so the thin half's board only leans a little, and the thick half's
   // leaves fan out from the sloping spine and climb gently out of the gutter.
   const ROLL = hard ? 0.45 : 0.35;
+  // A paperback's back has no board to hold it: opened, the glued spine bends into an arch, bowed out
+  // towards the table, deepest opened near the middle. Its lowest point rests on the table, so its ends
+  // ride up off it and the covers rise to meet them at the hinges. Sewn, it gives freely; perfect
+  // bound, the glue keeps it stiffer and flatter.
+  const ARCH = hard ? 0 : (p.binding === 'perfect' ? 0.09 : 0.17);
   const layout = f => {
-    const dh = ROLL * Lb * Math.abs(1 - 2 * f), run = Math.sqrt(Math.max(0, Lb * Lb - dh * dh));
+    const mid = 1 - Math.abs(1 - 2 * f);
+    const bul = hard ? As * Math.abs(1 - 2 * f) : ARCH * Lb * mid ** 0.8;
+    const c = hard ? Lb : Lb - 8 * bul * bul / (3 * Lb); // the chord: an arched back spans less
+    const dh = ROLL * c * Math.abs(1 - 2 * f), run = Math.sqrt(Math.max(0, c * c - dh * dh));
     let A, B;
-    if (f <= 0.5) { B = [xc, -tb]; A = [xc - run, -tb + dh]; } else { A = [xc - Lb, -tb]; B = [A[0] + run, -tb + dh]; }
-    const e = [(B[0] - A[0]) / Lb, (B[1] - A[1]) / Lb], n = [-e[1], e[0]];
-    const bul = As * Math.abs(1 - 2 * f);
-    const S = u => { const b = bul * 4 * u * (1 - u); return [A[0] + e[0] * Lb * u - n[0] * b, A[1] + e[1] * Lb * u - n[1] * b]; };
-    const lean = Math.asin(Math.min(1, dh / Bw));
-    return { A, B, e, n, S, bul, thB: f > 0.5 ? -lean : 0, thOpen: f <= 0.5 ? Math.PI + lean : Math.PI };
+    if (f <= 0.5) { B = [xc, -tb]; A = [xc - run, -tb + dh]; } else { A = [xc - c, -tb]; B = [A[0] + run, -tb + dh]; }
+    const e = [(B[0] - A[0]) / c, (B[1] - A[1]) / c], n = [-e[1], e[0]];
+    const S0 = u => { const b = bul * 4 * u * (1 - u); return [A[0] + e[0] * c * u - n[0] * b, A[1] + e[1] * c * u - n[1] * b]; };
+    // Lift the whole back until its lowest point sits on the table.
+    let low = 0;
+    if (!hard) for (let i = 0; i <= 20; i++) low = Math.min(low, S0(i / 20)[1] + tb);
+    A = [A[0], A[1] - low]; B = [B[0], B[1] - low];
+    const S = u => { const s = S0(u); return [s[0], s[1] - low]; };
+    const leanOf = z => Math.asin(Math.min(1, Math.max(0, z + tb) / Bw));
+    return { A, B, e, n, S, bul, thB: -leanOf(B[1]), thOpen: Math.PI + leanOf(A[1]) };
   };
   // A board's frame: O its inside corner at the joint, ex along it away from the spine, ez its inside normal.
   const frameOf = (th, P0, front) => {
