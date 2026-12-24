@@ -639,11 +639,25 @@ function goTo(n) {
   update(true);
 }
 
-// ---------- The stage: drag to move round, click to look closer, scroll to zoom, drop a cover ----------
+// ---------- The stage: drag to move round, click to look closer, scroll or pinch to zoom, drop a cover ----------
 let drag = null;
+// Two fingers on the stage pinch to zoom, as the wheel does.
+const touches = new Map();
+let pinch = null;
+const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y) || 1; };
 stageEl.addEventListener('pointerdown', e => {
   if (e.button !== 0 || !canDraw) return;
   const v = state.view;
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 2) {
+    if (drag?.leaf) settle(dropLeaf(stageEl)); // a second finger: not a page turn after all
+    drag = null;
+    stageEl.classList.remove('dragging');
+    stageEl.setPointerCapture(e.pointerId);
+    pinch = { d: spread(), span: v.span, fill: v.fill[v.mode] };
+    return;
+  }
+  if (touches.size > 1) return;
   if (v.open > 0) { // a page to turn?
     const got = grabLeaf(stageEl, e.clientX, e.clientY);
     if (got) {
@@ -656,6 +670,16 @@ stageEl.addEventListener('pointerdown', e => {
   stageEl.setPointerCapture(e.pointerId);
 });
 stageEl.addEventListener('pointermove', e => {
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch) {
+    if (touches.size < 2) return;
+    const v = state.view, f = spread() / pinch.d;
+    if (v.mode === 'close') v.span = clamp(Math.round(pinch.span / f), 12, 200);
+    else v.fill[v.mode] = +clamp(pinch.fill * f, 0.3, 0.98).toFixed(3);
+    syncCamera();
+    update();
+    return;
+  }
   if (!drag) return;
   const dx = e.clientX - drag.x, dy = e.clientY - drag.y, v = state.view;
   if (!drag.moved && Math.hypot(dx, dy) < 4) return;
@@ -670,17 +694,21 @@ stageEl.addEventListener('pointermove', e => {
   syncCamera();
   update();
 });
+// Once a page let go has come to rest: the opening it rests at.
+const settle = settled => settled.then(n => {
+  if (n == null) return;
+  if (n === 0) { state.view.open = 0; syncOpen(); update(true); return; }
+  state.view.open = n; syncOpen(); update();
+});
 const endDrag = e => {
+  touches.delete(e.pointerId);
+  if (pinch) { if (!touches.size) pinch = null; return; } // a pinch ends with no click and no drag
   if (drag?.leaf) { // let the page go: it carries on over, or falls back; a click turns it
     const d = drag;
     drag = null;
     const settled = dropLeaf(stageEl);
     if (!d.moved) goTo(state.view.open + d.leaf);
-    else settled.then(n => {
-      if (n == null) return;
-      if (n === 0) { state.view.open = 0; syncOpen(); update(true); return; }
-      state.view.open = n; syncOpen(); update();
-    });
+    else settle(settled);
     return;
   }
   if (drag && !drag.moved && e.type === 'pointerup') lookAt(e.clientX, e.clientY);
