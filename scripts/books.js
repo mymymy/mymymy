@@ -1872,10 +1872,12 @@ async function makeOpenBook(p, w, h, d) {
   const edgeMat = new THREE.MeshStandardMaterial({ map: edgeTex, bumpMap: edgeTex, bumpScale: 0.6, roughness: 0.9 });
 
   // ----- Layout: where the spine and the boards lie with a share f of the block turned over.
-  // The spine doesn't stand up on end when the book's opened near either end: it rolls over part way
-  // (the rounded back gives), so the thin half's board only leans a little, and the thick half's
-  // leaves fan out from the sloping spine and climb gently out of the gutter.
-  const ROLL = hard ? 0.45 : 0.35;
+  // A bound spine is stiff, and turns as a whole: nearly upright with the book opened near the front, as
+  // it stands closed; lying flat at the middle; and nearly upright again, the other way, near the end.
+  // The thin half's cover slopes down to the table from the top of it. How far it tips follows from the
+  // two halves' top pages lying level: the thin half's hinge stands as high as the thick half is
+  // thicker, (1 - 2f) of the whole. TIP: a little under that, since it's never quite on end.
+  const TIP = hard ? 0.97 : 0.94;
   // A paperback's back has no board to hold it: opened, the glued spine bends into an arch, bowed out
   // towards the table, deepest opened near the middle. Its lowest point rests on the table, so its ends
   // ride up off it and the covers rise to meet them at the hinges. Sewn, it gives freely; perfect
@@ -1883,9 +1885,9 @@ async function makeOpenBook(p, w, h, d) {
   const ARCH = hard ? 0 : (p.binding === 'perfect' ? 0.09 : 0.17);
   const layout = f => {
     const mid = 1 - Math.abs(1 - 2 * f);
-    const bul = hard ? As * Math.abs(1 - 2 * f) : ARCH * Lb * mid ** 0.8;
+    const bul = hard ? 0.75 * As * Math.abs(1 - 2 * f) : ARCH * Lb * mid ** 0.8;
     const c = hard ? Lb : Lb - 8 * bul * bul / (3 * Lb); // the chord: an arched back spans less
-    const dh = ROLL * c * Math.abs(1 - 2 * f), run = Math.sqrt(Math.max(0, c * c - dh * dh));
+    const tip = Math.asin(TIP * Math.abs(1 - 2 * f)), dh = c * Math.sin(tip), run = c * Math.cos(tip);
     let A, B;
     if (f <= 0.5) { B = [xc, -tb]; A = [xc - run, -tb + dh]; } else { A = [xc - c, -tb]; B = [A[0] + run, -tb + dh]; }
     const e = [(B[0] - A[0]) / c, (B[1] - A[1]) / c], n = [-e[1], e[0]];
@@ -1912,9 +1914,15 @@ async function makeOpenBook(p, w, h, d) {
   // down from there to the fore-edge. That dome is a share of a leaf's height above the board, so the
   // leaves deep in the stack lie flat and none passes through another.
   const DOME_UP = 0.035, DOME_DOWN = 0.05;
+  // Where the spine runs nearly along a board (the rounded back flattening out towards it), the leaves
+  // rooted there can only leave it square by rising: so the block lifts off the board at the joint,
+  // the endpaper's hinge spanning the gap, and settles back onto it a little way out. Every leaf of the
+  // stack rides up with it alike, so none passes through another. JOINT: how far out it settles.
+  const JOINT = 28 * MM;
+  const jointShape = s => s >= JOINT ? 0 : (1 - Math.exp(-s / (1.5 * MM))) * 0.5 * (1 + Math.cos(Math.PI * s / JOINT));
   const NG = 28, NT = 24, NP = NG + NT;
   const gx = new Float64Array(NP + 1), gz = new Float64Array(NP + 1), gl = new Float64Array(NP + 1);
-  const rest = (P, T0, F, lvl, out, gm = 1, loft = 0) => { // gm: how much more broadly than usual it rounds over; loft: see LOFT
+  const rest = (P, T0, F, lvl, out, gm = 1, loft = 0, lift = 0) => { // gm: how much more broadly than usual it rounds over; loft: see LOFT; lift: see JOINT
     const rx = P[0] - F.O[0], rz = P[1] - F.O[1];
     const px = rx * F.ex[0] + rz * F.ex[1], pz = rx * F.ez[0] + rz * F.ez[1];
     const tx = T0[0] * F.ex[0] + T0[1] * F.ex[1], tz = T0[0] * F.ez[0] + T0[1] * F.ez[1];
@@ -1950,6 +1958,7 @@ async function makeOpenBook(p, w, h, d) {
         const k = (s - gl[i]) / Math.max(1e-12, gl[i + 1] - gl[i]);
         x = gx[i] + (gx[i + 1] - gx[i]) * k; z = gz[i] + (gz[i + 1] - gz[i]) * k;
       }
+      if (lift) z += lift * jointShape(s);
       if (loft) { // springing up over the shoulder, and keeping some of it to the fore-edge
         if (s < gl[NG]) { const r = s / gl[NG]; z += loft * r * r * (3 - 2 * r); }
         else z += loft * (1 - LOFT_DROP * Math.min(1, (s - gl[NG]) / Math.max(1e-9, sArr[M - 1] - gl[NG])) ** 0.7);
@@ -1959,6 +1968,28 @@ async function makeOpenBook(p, w, h, d) {
     }
   };
   const curves = leaves.map(() => new Float64Array(M * 2));
+  // Keep a leaf clear of the one beneath it (both as rest writes them, on the board of frame F): wherever
+  // it dips into it, it's raised, square to the board, to lie just on top.
+  const ux = new Float64Array(M), uz = new Float64Array(M), boardLine = new Float64Array(M * 2);
+  const clear = (leaf, under, F) => {
+    for (let j = 0; j < M; j++) {
+      const x = under[j * 2] - F.O[0], z = under[j * 2 + 1] - F.O[1];
+      ux[j] = x * F.ex[0] + z * F.ex[1]; uz[j] = x * F.ez[0] + z * F.ez[1];
+    }
+    const r0 = leaf[0] - F.O[0], r1 = leaf[1] - F.O[1];
+    const x0 = r0 * F.ex[0] + r1 * F.ex[1], z0 = r0 * F.ez[0] + r1 * F.ez[1];
+    let i = 0;
+    for (let j = 1; j < M; j++) {
+      const rx = leaf[j * 2] - F.O[0], rz = leaf[j * 2 + 1] - F.O[1];
+      const x = rx * F.ex[0] + rz * F.ex[1], z = rx * F.ez[0] + rz * F.ez[1];
+      while (i < M - 2 && ux[i + 1] < x) i++;
+      // Short of the other's root, it's the spine between the two roots it has to clear.
+      const over = x < ux[0], ax = over ? x0 : ux[i], az = over ? z0 : uz[i], bx = over ? ux[0] : ux[i + 1], bz = over ? uz[0] : uz[i + 1];
+      const k = Math.min(1, Math.max(0, (x - ax) / Math.max(1e-12, bx - ax)));
+      const up = az + (bz - az) * k + 0.3 * leafT - z;
+      if (up > 0) { leaf[j * 2] += up * F.ez[0]; leaf[j * 2 + 1] += up * F.ez[1]; }
+    }
+  };
   // Paper is springy, so the leaves near the top of a stack don't lie pressed down on it: each rises out
   // of the gutter on a broader curve than the one beneath it, with air between, and comes down only
   // part way by the fore-edge, where their edges fan out a little. The top leaf springs up most, the
@@ -2048,8 +2079,9 @@ async function makeOpenBook(p, w, h, d) {
   // The sprung leaves under the top one on each side, drawn as leaves of their own, so the air between
   // them shows. Only their edges and a sliver of their faces are ever seen: plain paper.
   const leafPaper = side => new THREE.MeshStandardMaterial({ color: '#f4efe4', roughness: 0.9, side });
-  const looseLeaves = Array.from({ length: 2 * LOFT_N }, (_, i) => {
-    const sh = sheet(2, i < LOFT_N ? 'left' : 'right');
+  // With them, the faces of the block itself: its top leaf, under them, and its bottom one, over the joint.
+  const looseLeaves = Array.from({ length: 2 * (LOFT_N + 2) }, (_, i) => {
+    const sh = sheet(2, i < LOFT_N + 2 ? 'left' : 'right');
     sh.a.material = leafPaper(THREE.FrontSide); sh.b.material = leafPaper(THREE.BackSide);
     sh.a.visible = sh.b.visible = false;
     return sh;
@@ -2179,9 +2211,13 @@ async function makeOpenBook(p, w, h, d) {
       return [q[0] - tz * th, q[1] + tx * th];
     });
     // The joints stay under their board's inside face, where the leaves lie over them.
+    // So does the spine, where it falls away below a board propped up on it: its corner would stand up
+    // through the gutter.
+    const mid = O[O.length >> 1], below = F => (mid[0] - F.O[0]) * F.ez[0] + (mid[1] - F.O[1]) * F.ez[1] < -t;
+    const propped = below(FF) ? FF : below(FB) ? FB : null;
     if (hard) for (let i = 0; i < O.length; i++) {
-      if (!kind[i]) continue;
-      const F = kind[i] > 0 ? FF : FB;
+      const F = kind[i] > 0 ? FF : kind[i] < 0 ? FB : propped;
+      if (!F) continue;
       const over = (I[i][0] - F.O[0]) * F.ez[0] + (I[i][1] - F.O[1]) * F.ez[1] + 0.03 * MM;
       if (over > 0) for (const q of [O[i], I[i]]) { q[0] -= over * F.ez[0]; q[1] -= over * F.ez[1]; }
     }
@@ -2346,27 +2382,34 @@ async function makeOpenBook(p, w, h, d) {
     for (let k = firstRight + 1; k < nb; k++) wgts[k] = Math.max(wgts[k], wgts[k - 1]);
     // A leaf leaves the spine from its fold, square to the spine where it's rooted (the rounded back
     // curves, so that's the spine's own direction there, not its chord's), and only then bends down
-    // towards its board. Setting off along the board from a spine sloping across it, it would run
-    // nearly along the spine, and the leaves' edges would crowd along it, too many for the stretch of
-    // spine they come from; and paper doesn't squash. So none sets off at less than SQUEEZE (the sine of
-    // its angle to the spine there): the stack leaves the spine as a bundle, and bends once clear.
-    const SQUEEZE = 0.94;
+    // towards its board: were it to set off along the board from a spine sloping across it, the leaves'
+    // edges would crowd along the spine, too many for the stretch they come from, and paper doesn't
+    // squash. So in a thick stack none turns more than TURN from square before it's clear. The few
+    // leaves of a thin one are free to hinge at their folds, up along the spine and over onto their board.
+    const TURN = 20 * Math.PI / 180;
+    const freeTo = thick => TURN + (1 - Math.min(1, thick / (12 * MM))) * 0.33 * Math.PI;
+    const turnL = freeTo(thLeft), turnR = freeTo(thRight);
     const localN = u => {
       const a = L.S(Math.max(0, u - 0.01)), b = L.S(Math.min(1, u + 0.01)), q = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
       return [-(b[1] - a[1]) / q, (b[0] - a[0]) / q]; // the same side as L.n
     };
-    const setOff = (n, ex, want) => { // n, ex blended by want, turned no further from n than SQUEEZE allows
-      const c = ex[0] * n[0] + ex[1] * n[1], d = Math.abs(ex[0] * n[1] - ex[1] * n[0]);
-      const ok = w => { const a = 1 - w + w * c; return a / Math.hypot(a, w * d) >= SQUEEZE; };
-      let w = want;
-      if (!ok(w)) { let lo = 0, hi = w; for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } w = lo; }
-      const v = [n[0] * (1 - w) + ex[0] * w, n[1] * (1 - w) + ex[1] * w], q = Math.hypot(...v) || 1;
-      return [v[0] / q, v[1] / q];
+    const setOff = (n, ex, want, most) => { // n turned towards ex, as far as blending them by want would, or most
+      const vx = n[0] * (1 - want) + ex[0] * want, vz = n[1] * (1 - want) + ex[1] * want;
+      const by = Math.max(-most, Math.min(most, Math.atan2(n[0] * vz - n[1] * vx, n[0] * vx + n[1] * vz)));
+      return [n[0] * Math.cos(by) - n[1] * Math.sin(by), n[0] * Math.sin(by) + n[1] * Math.cos(by)];
     };
+    // How far each stack's block lifts at its joint: by how steeply its bottom leaf has to leave the
+    // spine, and less for a thin stack, too limp to stand. A paperback's cover is glued to the block there.
+    const liftAt = (k, F, thick) => {
+      if (!hard || k === ti || thick <= 0) return 0;
+      const T0 = setOff(localN(leaves[k].u), F.ex, wgts[k], F === FF ? turnL : turnR), up = T0[0] * F.ez[0] + T0[1] * F.ez[1];
+      return 2 * MM * Math.max(0, Math.min(1, (up - 0.25) / 0.75)) * Math.min(1, thick / (6 * MM));
+    };
+    const liftL = liftAt(0, FF, thLeft), liftR = liftAt(nb - 1, FB, thRight);
     for (let k = 0; k < nb; k++) {
       if (k === ti) continue;
-      const F = k < leftEnd ? FF : FB, T0 = setOff(localN(leaves[k].u), F.ex, wgts[k]);
-      rest(rootOf(k), T0, F, lvls[k], curves[k], gms[k], lofts[k]);
+      const F = k < leftEnd ? FF : FB, T0 = setOff(localN(leaves[k].u), F.ex, wgts[k], k < leftEnd ? turnL : turnR);
+      rest(rootOf(k), T0, F, lvls[k], curves[k], gms[k], lofts[k], k < leftEnd ? liftL : liftR);
       // A lifted leaf still starts from the spine, where its fold is: what lifts it (the sheets wrapped
       // under it, or its signature leaning away) shows in the head and tail between.
       if (liftOf(k) > 0) { const S0 = L.S(leaves[k].u); curves[k][0] = S0[0]; curves[k][1] = S0[1]; }
@@ -2379,6 +2422,15 @@ async function makeOpenBook(p, w, h, d) {
       const a = L.S(leaves[kL].u), b = L.S(leaves[kR].u), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
       for (const k of [kL, kR]) { curves[k][0] = m[0]; curves[k][1] = m[1]; }
     }
+    // From the boards up, each leaf clear of the one under it.
+    const board = (F, P) => { // the board itself, from the spine's end out
+      for (let j = 0; j < M; j++) { boardLine[j * 2] = j ? F.O[0] + F.ex[0] * sArr[j] : P[0]; boardLine[j * 2 + 1] = j ? F.O[1] + F.ex[1] * sArr[j] : P[1]; }
+      return boardLine;
+    };
+    if (leftEnd > 0) clear(curves[0], board(FF, L.S(0)), FF);
+    if (firstRight < nb) clear(curves[nb - 1], board(FB, L.S(1)), FB);
+    for (let k = 1; k < leftEnd; k++) clear(curves[k], curves[k - 1], FF);
+    for (let k = nb - 2; k >= firstRight; k--) clear(curves[k], curves[k + 1], FB);
 
     // The block's faces.
     const pos = blockPos;
@@ -2417,23 +2469,27 @@ async function makeOpenBook(p, w, h, d) {
     if (rightTop.k >= 0) fillSheet(rightTop, curves[rightTop.k]);
     if (leftTop.k >= 0) fillSheet(leftTop, curves[leftTop.k]);
     buildFold(ti < 0 ? leftTop.k : -1, rightTop.k);
-    // A sprung leaf's edges are the block's no more: one sheet each, and a hair of edge at the fore-edge.
-    let li = 0;
+    // A sprung leaf's edges are the block's no more: a sheet each, and one for each face of the block.
+    for (const sh of looseLeaves) sh.a.visible = sh.b.visible = false;
+    let nL = 0, nR = LOFT_N + 2;
     for (let k = 0; k < nb; k++) {
-      if (!lofts[k] || k === leftTop.k || k === rightTop.k || li >= looseLeaves.length) continue;
-      const sh = looseLeaves[li++];
+      if (k === ti || k === leftTop.k || k === rightTop.k) continue;
+      const left = k < leftEnd, above = left ? k + 1 : k - 1; // the leaf on top of it
+      if (!lofts[k] && !lofts[above] && k !== 0 && k !== nb - 1) continue;
+      const sh = looseLeaves[left ? nL++ : nR++];
       sh.a.visible = sh.b.visible = true;
       fillSheet(sh, curves[k]);
     }
-    for (; li < looseLeaves.length; li++) looseLeaves[li].a.visible = looseLeaves[li].b.visible = false;
     showSheet(turning, ti);
     if (ti >= 0) {
       // Its two rests: on top of the right stack, and on top of the left; between them, each point's
       // direction swings over, the free edge (and the leading corner) first.
       const l = leaves[ti], P = rootOf(ti), sp = topSplay;
       const off = F => { const v = [L.n[0] * (1 - sp) + F.ex[0] * sp, L.n[1] * (1 - sp) + F.ex[1] * sp], q = Math.hypot(...v); return [v[0] / q, v[1] / q]; };
-      rest(P, off(FB), FB, gap + epT + thRight + l.th / 2, restR, 1 + 0.9 * stiff, loftR + 0.1 * MM); // over the sprung leaves
-      rest(P, off(FF), FF, gap + epT + thLeft + l.th / 2, restL, 1 + 0.9 * stiff, loftL + 0.1 * MM);
+      rest(P, off(FB), FB, gap + epT + thRight + l.th / 2, restR, 1 + 0.9 * stiff, loftR + 0.1 * MM, liftR); // over the sprung leaves
+      rest(P, off(FF), FF, gap + epT + thLeft + l.th / 2, restL, 1 + 0.9 * stiff, loftL + 0.1 * MM, liftL);
+      if (firstRight < nb) clear(restR, curves[firstRight], FB);
+      if (leftEnd > 0) clear(restL, curves[leftEnd - 1], FF);
       const pos2 = turning.geo.attributes.position.array, rows = turning.rows;
       const dR = new Float64Array(M - 1), dL = new Float64Array(M - 1), seg = new Float64Array(M - 1);
       let prev = 0;
