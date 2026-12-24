@@ -1924,7 +1924,7 @@ async function makeOpenBook(p, w, h, d) {
     const G = (4 * MM + 2.1 * Math.abs(rise)) * gm, qx = px + G, qz = lvl + DOME_UP * hq;
     const Lt = Math.max(2 * MM, px + Wl - qx);          // the dome's top to about the fore-edge
     const slope = -1.3 * (DOME_UP + DOME_DOWN) * hq / Lt; // already easing down at the top
-    const sl = Math.hypot(1, slope), ch = Math.hypot(G, qz - pz), m0 = 0.42 * ch, m1 = 1.05 * ch;
+    const sl = Math.hypot(1, slope), ch = Math.hypot(G, qz - pz), m0 = Math.max(0.42 * ch, 3.5 * MM), m1 = 1.05 * ch; // m0: at least a few mm, so a leaf leaves its fold square before it turns
     for (let i = 0; i <= NG; i++) {
       const s = i / NG, s2 = s * s, s3 = s2 * s;
       const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
@@ -2344,11 +2344,29 @@ async function makeOpenBook(p, w, h, d) {
     // No leaf sets off more upright than the leaves beneath it, or it would pass through them.
     for (let k = leftEnd - 2; k >= 0; k--) if (k !== ti && k + 1 !== ti) wgts[k] = Math.max(wgts[k], wgts[k + 1]);
     for (let k = firstRight + 1; k < nb; k++) wgts[k] = Math.max(wgts[k], wgts[k - 1]);
+    // A leaf leaves the spine from its fold, square to the spine where it's rooted (the rounded back
+    // curves, so that's the spine's own direction there, not its chord's), and only then bends down
+    // towards its board. Setting off along the board from a spine sloping across it, it would run
+    // nearly along the spine, and the leaves' edges would crowd along it, too many for the stretch of
+    // spine they come from; and paper doesn't squash. So none sets off at less than SQUEEZE (the sine of
+    // its angle to the spine there): the stack leaves the spine as a bundle, and bends once clear.
+    const SQUEEZE = 0.94;
+    const localN = u => {
+      const a = L.S(Math.max(0, u - 0.01)), b = L.S(Math.min(1, u + 0.01)), q = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      return [-(b[1] - a[1]) / q, (b[0] - a[0]) / q]; // the same side as L.n
+    };
+    const setOff = (n, ex, want) => { // n, ex blended by want, turned no further from n than SQUEEZE allows
+      const c = ex[0] * n[0] + ex[1] * n[1], d = Math.abs(ex[0] * n[1] - ex[1] * n[0]);
+      const ok = w => { const a = 1 - w + w * c; return a / Math.hypot(a, w * d) >= SQUEEZE; };
+      let w = want;
+      if (!ok(w)) { let lo = 0, hi = w; for (let it = 0; it < 14; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; } w = lo; }
+      const v = [n[0] * (1 - w) + ex[0] * w, n[1] * (1 - w) + ex[1] * w], q = Math.hypot(...v) || 1;
+      return [v[0] / q, v[1] / q];
+    };
     for (let k = 0; k < nb; k++) {
       if (k === ti) continue;
-      const F = k < leftEnd ? FF : FB, wgt = wgts[k];
-      const T0 = [L.n[0] * (1 - wgt) + F.ex[0] * wgt, L.n[1] * (1 - wgt) + F.ex[1] * wgt], tl = Math.hypot(...T0) || 1;
-      rest(rootOf(k), [T0[0] / tl, T0[1] / tl], F, lvls[k], curves[k], gms[k], lofts[k]);
+      const F = k < leftEnd ? FF : FB, T0 = setOff(localN(leaves[k].u), F.ex, wgts[k]);
+      rest(rootOf(k), T0, F, lvls[k], curves[k], gms[k], lofts[k]);
       // A lifted leaf still starts from the spine, where its fold is: what lifts it (the sheets wrapped
       // under it, or its signature leaning away) shows in the head and tail between.
       if (liftOf(k) > 0) { const S0 = L.S(leaves[k].u); curves[k][0] = S0[0]; curves[k][1] = S0[1]; }
