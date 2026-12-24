@@ -1904,39 +1904,55 @@ async function makeOpenBook(p, w, h, d) {
     return { ex, ez, O: [P0[0] + delta * ex[0] - gap * ez[0], P0[1] + delta * ex[1] - gap * ez[1]] };
   };
 
-  // ----- A leaf lying in a stack: from its root P, setting off along T0, curving over to its level lvl
-  // above the board (frame F), then flat to the fore-edge. Written into out (M points, [x, z]).
-  const SWELL = 0.07;
-  const NG = 28, gx = new Float64Array(NG + 1), gz = new Float64Array(NG + 1), gl = new Float64Array(NG + 1);
+  // ----- A leaf lying in a stack: from its root P, setting off along T0, rising to its level lvl above
+  // the board (frame F) and on out to the fore-edge. Written into out (M points, [x, z]).
+  // Paper bends gradually, never in a straight run and a tight radius: a leaf starts curving as soon
+  // as it leaves the spine, and the bend is spread wide. Nor does it then lie dead flat: the stack is
+  // fullest just past the gutter, where the folds and the sewing swell it, and each leaf slopes gently
+  // down from there to the fore-edge. That dome is a share of a leaf's height above the board, so the
+  // leaves deep in the stack lie flat and none passes through another.
+  const DOME_UP = 0.035, DOME_DOWN = 0.05;
+  const NG = 28, NT = 24, NP = NG + NT;
+  const gx = new Float64Array(NP + 1), gz = new Float64Array(NP + 1), gl = new Float64Array(NP + 1);
   const rest = (P, T0, F, lvl, out, gm = 1, loft = 0) => { // gm: how much more broadly than usual it rounds over; loft: see LOFT
     const rx = P[0] - F.O[0], rz = P[1] - F.O[1];
     const px = rx * F.ex[0] + rz * F.ex[1], pz = rx * F.ez[0] + rz * F.ez[1];
     const tx = T0[0] * F.ex[0] + T0[1] * F.ex[1], tz = T0[0] * F.ez[0] + T0[1] * F.ez[1];
-    // A leaf rounds over in one long shoulder, not a bevel and a crease: it arrives level well before
-    // it gets there.
-    const rise = lvl - pz, G = (5 * MM + 1.3 * Math.abs(rise)) * gm, qx = px + G, qz = lvl;
-    const ch = Math.hypot(G, rise), m0 = 0.7 * ch, m1 = 1.15 * ch;
+    const hq = Math.max(0, lvl), rise = lvl - pz;
+    // The shoulder: from the root to the top of the dome, a long way out, the bend spread along it
+    // (a short pull along T0, so it turns at once; a long one into the dome).
+    const G = (4 * MM + 2.1 * Math.abs(rise)) * gm, qx = px + G, qz = lvl + DOME_UP * hq;
+    const Lt = Math.max(2 * MM, px + Wl - qx);          // the dome's top to about the fore-edge
+    const slope = -1.3 * (DOME_UP + DOME_DOWN) * hq / Lt; // already easing down at the top
+    const sl = Math.hypot(1, slope), ch = Math.hypot(G, qz - pz), m0 = 0.42 * ch, m1 = 1.05 * ch;
     for (let i = 0; i <= NG; i++) {
       const s = i / NG, s2 = s * s, s3 = s2 * s;
       const h00 = 2 * s3 - 3 * s2 + 1, h10 = s3 - 2 * s2 + s, h01 = -2 * s3 + 3 * s2, h11 = s3 - s2;
-      gx[i] = h00 * px + h10 * m0 * tx + h01 * qx + h11 * m1;
-      gz[i] = h00 * pz + h10 * m0 * tz + h01 * qz;
-      gl[i] = i ? gl[i - 1] + Math.hypot(gx[i] - gx[i - 1], gz[i] - gz[i - 1]) : 0;
+      gx[i] = h00 * px + h10 * m0 * tx + h01 * qx + h11 * m1 / sl;
+      gz[i] = h00 * pz + h10 * m0 * tz + h01 * qz + h11 * m1 * slope / sl;
     }
+    // Then down to the fore-edge, levelling off as it goes.
+    const zEnd = lvl - DOME_DOWN * hq, sEnd = 0.15 * slope;
+    for (let i = 1; i <= NT; i++) {
+      const u = i / NT, u2 = u * u, u3 = u2 * u;
+      gx[NG + i] = qx + Lt * u;
+      gz[NG + i] = (2 * u3 - 3 * u2 + 1) * qz + (u3 - 2 * u2 + u) * Lt * slope + (-2 * u3 + 3 * u2) * zEnd + (u3 - u2) * Lt * sEnd;
+    }
+    for (let i = 0; i <= NP; i++) gl[i] = i ? gl[i - 1] + Math.hypot(gx[i] - gx[i - 1], gz[i] - gz[i - 1]) : 0;
+    const ex = 1 / Math.hypot(1, sEnd), ez = sEnd * ex; // on past the end, if the leaf reaches it
     let i = 0;
     for (let j = 0; j < M; j++) {
       const s = sArr[j];
       let x, z;
-      if (s >= gl[NG]) {
-        // Past the gutter the stack is a little thicker at the spine, where the sewing swells it, than
-        // at the fore-edge: each leaf drifts down as it goes out.
-        const q = (s - gl[NG]) / Math.max(1e-9, sArr[M - 1] - gl[NG]);
-        x = qx + (s - gl[NG]); z = qz - SWELL * Math.max(0, qz) * q * q + loft * (1 - LOFT_DROP * q ** 0.7);
-      } else {
-        while (i < NG - 1 && gl[i + 1] < s) i++;
+      if (s >= gl[NP]) { x = gx[NP] + (s - gl[NP]) * ex; z = gz[NP] + (s - gl[NP]) * ez; }
+      else {
+        while (i < NP - 1 && gl[i + 1] < s) i++;
         const k = (s - gl[i]) / Math.max(1e-12, gl[i + 1] - gl[i]);
         x = gx[i] + (gx[i + 1] - gx[i]) * k; z = gz[i] + (gz[i + 1] - gz[i]) * k;
-        if (loft) { const r = s / gl[NG]; z += loft * r * r * (3 - 2 * r); }
+      }
+      if (loft) { // springing up over the shoulder, and keeping some of it to the fore-edge
+        if (s < gl[NG]) { const r = s / gl[NG]; z += loft * r * r * (3 - 2 * r); }
+        else z += loft * (1 - LOFT_DROP * Math.min(1, (s - gl[NG]) / Math.max(1e-9, sArr[M - 1] - gl[NG])) ** 0.7);
       }
       out[j * 2] = F.O[0] + x * F.ex[0] + z * F.ez[0];
       out[j * 2 + 1] = F.O[1] + x * F.ex[1] + z * F.ez[1];
