@@ -39,7 +39,7 @@ const FLOATS = { // starting points for a floating book's tilt
   front: { azimuth: 0, pitch: 0, roll: -9, turn: 0 }, spine: { azimuth: 66, pitch: 12, roll: 12, turn: 0 },
 };
 const GAP_MOST = { row: 40, grid: 80 };
-const MOST_BOOKS = 24;
+const MOST_BOOKS = 60;
 
 let projects = [], state, files = {}; // files: slot → { name, url } for images dropped in
 

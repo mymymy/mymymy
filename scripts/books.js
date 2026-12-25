@@ -438,7 +438,7 @@ async function makeSet(p, tall, aspect) {
     const near = (p.focus || p.focusOn != null) && i === (p.focusOn ?? 0), [w, h, d] = size(q);
     const px = near ? tall / (p.span ?? 60) : ppmm, room = p._most ?? (near ? 6144 : SMALL ? 2048 : 4096);
     const b = { ...q, tint: p.tint, open: 0, stand: false, float: null, focus: null, _studio: p._studio, _ppmm: px };
-    b._most = Math.round(Math.min(room, Math.max(1536, 1.2 * px * Math.max(h, 2 * w + d))));
+    b._most = Math.round(Math.min(room, Math.max(n > 12 ? 640 : 1536, 1.2 * px * Math.max(h, 2 * w + d))));
     const { group: g } = await makeBook(b), box = new THREE.Box3().setFromObject(g), holder = new THREE.Group();
     box.getCenter(g.position).negate();
     holder.add(g);
