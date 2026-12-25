@@ -168,13 +168,13 @@ function accumulate(s, seq, k, W, H) {
   }
   cam.setViewOffset(W, H, ox, oy, W, H);
   // Key: an area light, so a different point on its disc each pass.
-  const a = halton(n, 5) * Math.PI * 2, r = Math.sqrt(halton(n, 7)) * AREA;
+  const a = halton(n, 5) * Math.PI * 2, r = Math.sqrt(halton(n, 7)) * AREA * s.k;
   s.key.position.set(s.keyBase.x + Math.cos(a) * r, s.keyBase.y, s.keyBase.z + Math.sin(a) * r);
   // Sky: a different direction over the hemisphere each pass (cosine-weighted). Averaged, its shadows are
   // the soft occlusion a room's light gives: darker in the hollow, the joints, the squares, under the book.
   const u = halton(n, 11), ph = halton(n, 13) * Math.PI * 2, sr = Math.sqrt(u);
   skyDir.set(sr * Math.cos(ph), Math.sqrt(1 - u), sr * Math.sin(ph));
-  s.sky.position.copy(s.aim.position).addScaledVector(skyDir, 10);
+  s.sky.position.copy(s.aim.position).addScaledVector(skyDir, 10 * s.k);
   renderer.setRenderTarget(frameRT);
   renderer.render(s.scene, cam);
   cam.clearViewOffset();
@@ -215,12 +215,13 @@ function fitAngled(s, aspect) {
     return;
   }
   // An open book is framed by where it lies, not by a leaf in the air as it turns.
-  const fb = s.rig?.frameBox(), box = fb ? null : new THREE.Box3().setFromObject(s.group);
+  const fb = s.rig?.frameBox() ?? s.box, box = fb ? null : new THREE.Box3().setFromObject(s.group);
   const corners = [];
   if (fb) for (const x of [fb.min.x, fb.max.x]) for (const y of [fb.min.y, fb.max.y]) for (const z of [fb.min.z, fb.max.z]) corners.push(s.group.localToWorld(new THREE.Vector3(x, y, z)));
   else for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
   const target = fb ? corners.reduce((a, c) => a.add(c), new THREE.Vector3()).divideScalar(8) : box.getCenter(new THREE.Vector3());
   const size = fb ? new THREE.Box3().setFromPoints(corners).getSize(new THREE.Vector3()) : box.getSize(new THREE.Vector3());
+  if (s.floater) corners.push(new THREE.Vector3(s.floater.position.x, 0, s.floater.position.z)); // and its shadow, below
   const t = Math.tan(THREE.MathUtils.degToRad(cam.fov / 2));
   let dist = size.length() / t;
   const right = new THREE.Vector3(), up = new THREE.Vector3(), v = new THREE.Vector3();
@@ -244,7 +245,7 @@ function fitAngled(s, aspect) {
 
 // Straight down from above, top of the book towards the top of the frame.
 function fitCamera(s, aspect) {
-  if (s.view === 'angle' || s.p.stand) return fitAngled(s, aspect);
+  if (s.view === 'angle' || onSet(s.p)) return fitAngled(s, aspect);
   let { w, h, d } = s.dims, cx = 0, cz = 0;
   if (s.rig) { // an open book: framed by where it lies
     const fb = s.rig.frameBox();
@@ -290,55 +291,54 @@ async function stage(fig, canvas, p, size = null) {
   const table = makeTable(p);
   scene.add(table);
   // How finely the case's print needs drawing: pixels per mm on screen.
-  const tall = size ? size.H : canvas.getBoundingClientRect().height * Math.min(window.devicePixelRatio || 1, 2);
+  const rect = size ? { width: size.W, height: size.H } : canvas.getBoundingClientRect();
+  const tall = size ? size.H : rect.height * Math.min(window.devicePixelRatio || 1, 2);
+  if (p.books) p.arrange = arrangeOf(p);
   p._ppmm = tall / (p.focus ? (p.span ?? 60) : Math.max(...(p.size || [156, 234])) / (p.fill ?? 0.75));
 
   // Built standing up, front cover facing +z; tip it onto its back so the cover faces the camera.
-  const { group, dims, rig } = await makeBook(p);
-  const pivot = new THREE.Group();
-  // (Or, with p.stand, leave it standing, on its tail.)
-  if (p.stand) group.position.y = dims.h / 2;
-  else { group.rotation.x = -Math.PI / 2; group.position.y = dims.d / 2; }
-  const angle = p.angle ?? 0;
+  // (Or, with p.stand, leave it standing, on its tail; or, with p.float, hang it in the air: see face.)
+  const { group, dims, rig, books } = p.books ? await makeSet(p, tall, rect.width / rect.height) : await makeBook(p);
+  const pivot = new THREE.Group(), angle = p.angle ?? 0;
+  let floater = null, box = null;
   pivot.rotation.y = angle;
+  if (books) { for (const b of books) pivot.add(b.shadow); }
+  else if (p.float) { // it turns about its middle
+    floater = new THREE.Group();
+    box = rig ? rig.openBox : new THREE.Box3().setFromObject(group);
+    box.getCenter(group.position).negate();
+    floater.add(pivot);
+  } else if (p.stand) {
+    group.position.y = dims.h / 2;
+    if (!rig) pivot.add(contactShadow({ w: dims.w, h: dims.d }));
+  } else {
+    group.rotation.x = -Math.PI / 2; group.position.y = dims.d / 2;
+    pivot.add(contactShadow(dims, rig?.openBox));
+  }
   pivot.add(group);
-  if (!p.stand) pivot.add(contactShadow(dims, rig?.openBox));
-  else if (!rig) pivot.add(contactShadow({ w: dims.w, h: dims.d }));
-  scene.add(pivot);
+  scene.add(floater ?? pivot);
 
-  // Where the lights aim, and the patch their shadow maps cover (so shadows stay crisp): the whole book
-  // and the table round it, or just the detail a close-up shows.
+  // Where the lights aim: see aimLights.
   const aim = new THREE.Object3D();
   scene.add(aim);
-  scene.updateMatrixWorld(true);
-  if (p.focus) group.localToWorld(aim.position.set(...p.focus).multiplyScalar(MM));
-  else if (rig) group.localToWorld(rig.openBox.getCenter(aim.position));
-  else aim.position.set(0, (p.stand ? dims.h : dims.d) / 2, 0);
-  const reach = p.focus ? (p.span ?? 60) * MM : Math.hypot(dims.w, dims.h) / 2 + 0.1, texel = 2 * reach / 2048;
 
   // Warm key light overhead and to the upper left, like a big window; faint cool fill from the right.
   // A spot rather than a sun, so light falls off across the cover and table as it does in a studio.
   // A standing book faces the camera, not the ceiling, so its light comes round to the camera's side, and
-  // goes round with it (see faceSet).
-  const keyBase = p.stand ? STAND_KEY.clone() : p.view === 'angle' ? new THREE.Vector3(-5.5, 6.5, 2.5) : new THREE.Vector3(-6.2, 4.2, -4.2);
+  // goes round with it (see face).
+  const keyFrom = onSet(p) ? STAND_KEY : p.view === 'angle' ? new THREE.Vector3(-5.5, 6.5, 2.5) : new THREE.Vector3(-6.2, 4.2, -4.2);
   const key = new THREE.SpotLight(0xfff4e6, 330, 0, 0.7, 1, 2);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
-  key.shadow.focus = Math.min(1, Math.atan(reach / keyBase.distanceTo(aim.position)) / 0.7);
   key.shadow.bias = -0.0002;
-  key.shadow.normalBias = texel * 3;
   key.shadow.camera.near = 2;
-  key.shadow.camera.far = 30;
   key.target = aim;
   scene.add(key);
   // The rest of the room: soft light from the whole sky, moved round it pass by pass (see accumulate).
   const sky = new THREE.DirectionalLight(0xf2f0ea, SKY);
   sky.castShadow = true;
   sky.shadow.mapSize.set(2048, 2048);
-  Object.assign(sky.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 0.5, far: 25 });
-  sky.shadow.camera.updateProjectionMatrix();
   sky.shadow.bias = -0.0002;
-  sky.shadow.normalBias = texel * 2;
   sky.target = aim;
   scene.add(sky);
   const rim = new THREE.DirectionalLight(0xe9eefb, 0.25);
@@ -346,33 +346,161 @@ async function stage(fig, canvas, p, size = null) {
   scene.add(rim);
 
   const s = {
-    fig, canvas, ctx: canvas.getContext('2d'), size, p, scene, table, pivot, key, rim, dims, angle, rig,
+    fig, canvas, ctx: canvas.getContext('2d'), size, p, scene, table, pivot, floater, box: floater && box, key, rim, dims, angle, rig, books,
     camera: new THREE.PerspectiveCamera(20, 1, 0.1, 100),
     // Top-down: low and raking, so shadows run long and paper tooth shows. Angled: higher, from
     // the left and a little in front, so both the spine and the tail are lit.
-    keyBase, sky, aim,
+    keyFrom, keyBase: keyFrom.clone(), k: 1, sky, aim,
     group, view: p.view, elev: frontOn(p) ? FRONT_ELEV : p.elevation ?? ELEV, azim: frontOn(p) ? 0 : p.azimuth ?? AZIM, focus: p.focus, span: p.span,
     // Lens radius in mm: none for a whole book, which is all in focus. For a close-up, a lens stopped
     // well down: the detail stays sharp, and only a really close look softens the table beyond it, and
     // a little of the book far from the detail.
-    aperture: p.aperture ?? (p.focus ? Math.min(0.5, (p.span ?? 60) * 0.025) : 0),
+    aperture: p.aperture ?? (p.focus || p.focusOn != null ? Math.min(0.5, (p.span ?? 60) * 0.025) : 0),
     fill: p.fill ?? (p.view === 'angle' ? 0.8 : 0.72),
     seq: 0, version: 0,
   };
   s.passes = s.aperture > 0 ? DOF_PASSES : STILL_PASSES;
-  if (p.stand) faceSet(s);
+  if (books) placeSet(s);
+  face(s);
+  aimLights(s);
   return s;
 }
 
-// A standing book is shot on a set: the sweep behind it and the light beside the camera stay put with the
-// camera, as if the book were turned in front of them.
+// Aim the lights, and fit the patch their shadow maps cover (so shadows stay crisp): the whole book and
+// the table round it, or just the detail a close-up shows. Several books together are lit by a studio
+// bigger by as much as they are (s.k), so that the light falls across them all as it does across one.
+function aimLights(s) {
+  const { p, aim, dims, group, rig, key, sky } = s, focus = s.focus;
+  s.scene.updateMatrixWorld(true);
+  if (focus) group.localToWorld(aim.position.set(...focus).multiplyScalar(MM));
+  else if (rig) group.localToWorld(rig.openBox.getCenter(aim.position));
+  else if (s.floater) aim.position.copy(s.floater.position);
+  else aim.position.set(0, (p.stand ? dims.h : dims.d) / 2, 0);
+  const whole = Math.hypot(dims.w, dims.h, s.books ? dims.d : 0) / 2 + 0.1;
+  const k = s.k = s.books ? Math.max(1, whole / 1.9) : 1;
+  const reach = focus ? (p.span ?? 60) * MM : whole, texel = 2 * reach / 2048;
+  face(s);
+  key.intensity = 330 * k * k;
+  key.shadow.focus = Math.min(1, Math.atan(reach / s.keyBase.distanceTo(aim.position)) / 0.7);
+  key.shadow.normalBias = texel * 3;
+  key.shadow.camera.far = 30 * k;
+  Object.assign(sky.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 0.5, far: 25 * k });
+  sky.shadow.camera.updateProjectionMatrix();
+  sky.shadow.normalBias = texel * 2;
+  s.camera.far = 100 * k;
+  s.table.scale.setScalar(k);
+  s.table.material.normalMap?.repeat.setScalar(60 * k / (14 * MM));
+}
+
+// A book that stands or floats, a row or a pile is shot on a set, facing the camera: the sweep behind it
+// and the light beside the camera stay put with the camera, as if the book were turned in front of them.
 const STAND_KEY = new THREE.Vector3(-4.6, 5.4, 5.6), STAND_RIM = new THREE.Vector3(6, 3.5, 5), UP = new THREE.Vector3(0, 1, 0);
-const frontOn = p => p.stand && p.view !== 'angle';
-function faceSet(s) {
+function onSet(p) { return !!(p.stand || p.float || (p.books && arrangeOf(p).as !== 'grid')); }
+function frontOn(p) { return onSet(p) && p.view !== 'angle'; }
+function face(s) {
+  if (!onSet(s.p)) { s.keyBase.copy(s.keyFrom).multiplyScalar(s.k); return; }
   const az = -THREE.MathUtils.degToRad(s.azim);
   s.table.rotation.y = az;
-  s.keyBase.copy(STAND_KEY).applyAxisAngle(UP, az);
+  s.keyBase.copy(STAND_KEY).multiplyScalar(s.k).applyAxisAngle(UP, az);
   s.rim.position.copy(STAND_RIM).applyAxisAngle(UP, az);
+  if (!s.floater) return;
+  // Hung so that its lowest corner is `lift` mm off the ground.
+  const q = floatTilt(s.p.float, s.azim), half = s.box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+  s.floater.quaternion.copy(q);
+  const m = new THREE.Matrix4().makeRotationFromQuaternion(q.multiply(s.pivot.quaternion)).elements;
+  s.floater.position.y = (s.p.float.lift ?? 40) * MM + Math.abs(m[1]) * half.x + Math.abs(m[5]) * half.y + Math.abs(m[9]) * half.z;
+}
+// A floating book's tilt, as the camera sees it, whichever way round the book is turned: pitch, its head
+// towards the camera (or away); roll, over to the left (or right). Degrees.
+function floatTilt({ pitch = 0, roll = 0 }, azim) {
+  const rad = THREE.MathUtils.degToRad, q = (axis, a) => new THREE.Quaternion().setFromAxisAngle(axis, rad(a));
+  return q(UP, -azim).multiply(q(new THREE.Vector3(0, 0, 1), roll)).multiply(q(new THREE.Vector3(1, 0, 0), pitch)).multiply(q(UP, azim));
+}
+
+// ---------- Several books together ----------
+// p.books: a list of books, each with settings of its own, and p.arrange how they're set out:
+//   as: "row" (standing, spines to the front, first on the left), "pile" (lying one on another, spines to
+//       the front, first on top) or "grid" (lying side by side, in rows)
+//   loose: 0 to 1, how casually they're placed; gap: mm between them; cols: how many to a row of the grid
+function arrangeOf(p) {
+  const a = typeof p.arrange === 'string' ? { as: p.arrange } : p.arrange ?? {};
+  return { as: 'row', loose: a.as === 'pile' ? 0.35 : 0, ...a };
+}
+async function makeSet(p, tall, aspect) {
+  const { as, cols, gap = 25 } = p.arrange, n = p.books.length, size = b => b.size || [156, 234, 32], most = i => Math.max(...p.books.map(b => size(b)[i]));
+  // Roughly how big the whole will be, for how finely to draw the print.
+  const sum = p.books.reduce((t, b) => t + size(b)[2] + 6, 0), c = Math.min(n, cols || autoCols(n));
+  const [W, H] = as === 'row' ? [sum, most(1)] : as === 'pile' ? [most(1), sum] : [c * (most(0) + gap), Math.ceil(n / c) * (most(1) + gap)];
+  const ppmm = tall * (p.fill ?? 0.75) / Math.max(H, W / aspect);
+  p._studio = studioFor(p);
+  const group = new THREE.Group(), books = [];
+  for (const [i, q] of p.books.entries()) {
+    const near = (p.focus || p.focusOn != null) && i === (p.focusOn ?? 0), [w, h, d] = size(q);
+    const px = near ? tall / (p.span ?? 60) : ppmm, room = p._most ?? (near ? 6144 : SMALL ? 2048 : 4096);
+    const b = { ...q, tint: p.tint, open: 0, stand: false, float: null, focus: null, _studio: p._studio, _ppmm: px };
+    b._most = Math.round(Math.min(room, Math.max(1536, 1.2 * px * Math.max(h, 2 * w + d))));
+    const { group: g } = await makeBook(b), box = new THREE.Box3().setFromObject(g), holder = new THREE.Group();
+    box.getCenter(g.position).negate();
+    holder.add(g);
+    holder.userData.nth = i;
+    group.add(holder);
+    const { x, y, z } = box.getSize(new THREE.Vector3());
+    books.push({ holder, x, y, z, shadow: contactShadow(as === 'row' ? { w: x, h: z } : { w: x, h: y }) });
+  }
+  return { group, dims: { w: W * MM, h: H * MM, d: 0.5 }, rig: null, books };
+}
+const autoCols = n => n <= 4 ? n : Math.ceil(Math.sqrt(n * 1.2));
+
+// Set the books of s out, and find the room they take up: s.dims, as for a book lying down (w across, h
+// from back to front, d high).
+function placeSet(s) {
+  const { books, p } = s, { as, loose, cols, gap } = p.arrange, n = books.length, turn = Math.PI / 2;
+  const any = (i, b) => (halton(i + 1, b) * 2 - 1) * loose; // the same every time
+  const lay = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -turn), spin = a => new THREE.Quaternion().setFromAxisAngle(UP, a);
+  const put = (b, x, y, z, yaw, flat) => {
+    b.holder.position.set(x, y, z);
+    b.holder.quaternion.copy(spin(yaw));
+    if (flat) b.holder.quaternion.multiply(lay);
+    b.yaw = yaw;
+  };
+  if (as === 'row') {
+    let x = 0;
+    books.forEach((b, i) => { put(b, x + b.z / 2, b.y / 2, -b.x / 2 + any(i, 3) * 8 * MM, turn); x += b.z + (gap ?? 0.3) * MM; });
+  } else if (as === 'pile') {
+    let y = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      const b = books[i];
+      put(b, any(i, 2) * 14 * MM, y + b.z / 2, -b.x / 2 + any(i, 3) * 10 * MM, turn + any(i, 5) * 0.2, true);
+      y += b.z + 0.1 * MM;
+    }
+  } else {
+    const c = Math.min(n, cols || autoCols(n)), g = (gap ?? 25) * MM, W = Math.max(...books.map(b => b.x)) + g, H = Math.max(...books.map(b => b.y)) + g;
+    const most = Math.min(0.12, g / H);
+    books.forEach((b, i) => { // level at the tail; a short last row in the middle
+      const row = Math.floor(i / c), inRow = Math.min(c, n - row * c);
+      put(b, (i % c - (inRow - 1) / 2) * W + any(i, 2) * g * 0.2, b.z / 2, row * H + (H - g - b.y) / 2 + any(i, 3) * g * 0.2, any(i, 5) * most, true);
+    });
+  }
+  const box = new THREE.Box3(), v = new THREE.Vector3();
+  for (const b of books) {
+    b.holder.updateMatrix();
+    for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) box.expandByPoint(v.set(x * b.x / 2, y * b.y / 2, z * b.z / 2).applyMatrix4(b.holder.matrix));
+  }
+  const mid = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  books.forEach((b, i) => {
+    b.holder.position.x -= mid.x; b.holder.position.z -= mid.z;
+    b.shadow.position.set(b.holder.position.x, 0.002, b.holder.position.z);
+    b.shadow.quaternion.copy(spin(b.yaw)).multiply(lay);
+    b.shadow.visible = as !== 'pile' || i === n - 1;
+  });
+  Object.assign(s.dims, { w: size.x, h: size.z, d: size.y });
+  // A close-up of one of them that isn't told where to look: its title, on the spine or the front.
+  if (p.focusOn != null && !p.focus) {
+    const b = books[Math.min(n - 1, p.focusOn)];
+    v.set(...(as === 'grid' ? [-0.14 * b.x, b.y / 2 - 0.17 * b.x, b.z / 2] : [-b.x / 2, 0.28 * b.y, 0]));
+    b.holder.updateMatrix();
+    s.focus = v.applyMatrix4(b.holder.matrix).divideScalar(MM).toArray();
+  }
 }
 
 // Free a stage's GPU memory: its meshes, materials, textures (all but those every book shares) and
@@ -512,7 +640,7 @@ export function grabLeaf(fig, clientX, clientY) {
   // Where the fore-edges fall on screen at that height: dragging from one to the other turns the leaf.
   const toScreen = v => { const q = s.group.localToWorld(v).project(s.camera); return r.left + (q.x + 1) / 2 * r.width; };
   s.drag = { base: at, dir, xR: toScreen(s.rig.foreEdge(1, y)), xL: toScreen(s.rig.foreEdge(-1, y)) };
-  if (dir < 0 && at === 1 && !s.p.stand) s.drag.xL = toScreen(s.rig.openBox.min.clone().setY(y).setZ(-s.dims.d / 2));
+  if (dir < 0 && at === 1 && !onSet(s.p)) s.drag.xL = toScreen(s.rig.openBox.min.clone().setY(y).setZ(-s.dims.d / 2));
   return { dir };
 }
 
@@ -551,7 +679,9 @@ export function adjustBook(fig, q) {
   if (q.fill != null) s.fill = q.fill;
   if (q.span != null) s.span = q.span;
   if (q.angle != null) s.pivot.rotation.y = s.angle = s.p.angle = q.angle;
-  if (s.p.stand) faceSet(s);
+  if (q.float && s.floater) s.p.float = q.float;
+  if (q.arrange && s.books) { s.p.arrange = arrangeOf({ arrange: { ...q.arrange, as: s.p.arrange.as } }); placeSet(s); }
+  if (s.books || s.floater) aimLights(s); else face(s);
   if (q.tint != null) { s.scene.background.set(q.tint); s.table.material.color.set(q.tint); }
   if (q.render !== undefined) s.p.render = q.render;
   s.p._studio?.copy(studioFor(s.p)); // the gloss reflector follows the camera
@@ -568,6 +698,18 @@ export function pointOn(fig, clientX, clientY) {
   ray.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, 1 - (clientY - r.top) / r.height * 2), s.camera);
   const hit = ray.intersectObject(s.group, true)[0];
   return hit ? s.group.worldToLocal(hit.point.clone()).divideScalar(MM).toArray().map(Math.round) : null;
+}
+
+// Which of fig's several books is under a point on screen: its place in the list, or null.
+export function bookOn(fig, clientX, clientY) {
+  const s = live.get(fig)?.s;
+  if (!s?.books) return null;
+  const r = s.canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
+  s.camera.updateMatrixWorld();
+  ray.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, 1 - (clientY - r.top) / r.height * 2), s.camera);
+  let o = ray.intersectObject(s.group, true)[0]?.object;
+  while (o && o.userData.nth == null) o = o.parent;
+  return o ? o.userData.nth : null;
 }
 
 // A finished still of book p, W × H px, made off screen for saving: with more passes than on screen,
@@ -692,7 +834,7 @@ function ptStage(s) {
   });
   for (const l of [s.key, s.sky, s.rim]) if (l?.visible) { l.visible = false; undo.push(() => { l.visible = true; }); }
   // The softbox: as big as the quick render's light disc, as bright as its spot.
-  const size = 2 * AREA, box = new THREE.RectAreaLight(0xfff8ef, 330 / (size * size) * PT_KEY, size, size);
+  const size = 2 * AREA, box = new THREE.RectAreaLight(0xfff8ef, 330 / (size * size) * PT_KEY, size * s.k, size * s.k);
   box.position.copy(s.keyBase);
   box.lookAt(s.aim.position);
   s.scene.add(box);
@@ -700,9 +842,9 @@ function ptStage(s) {
   // A broad diffuser overhead, as a photographer hangs one: little light of its own, but something
   // bright for gloss and foil to catch, which otherwise mirror only the dim room.
   // Hung over the key's side, so its sheen falls across a cover rather than veiling all of it.
-  const dsz = 7, diff = new THREE.RectAreaLight(0xffffff, 330 / (size * size) * PT_KEY * PT_DIFFUSER, dsz, dsz);
-  const side = new THREE.Vector3(s.keyBase.x - s.aim.position.x, 0, s.keyBase.z - s.aim.position.z).setLength(4.5);
-  diff.position.copy(s.aim.position).add(side).add(new THREE.Vector3(0, 8, 0));
+  const dsz = 7, diff = new THREE.RectAreaLight(0xffffff, 330 / (size * size) * PT_KEY * PT_DIFFUSER, dsz * s.k, dsz * s.k);
+  const side = new THREE.Vector3(s.keyBase.x - s.aim.position.x, 0, s.keyBase.z - s.aim.position.z).setLength(4.5 * s.k);
+  diff.position.copy(s.aim.position).add(side).add(new THREE.Vector3(0, 8 * s.k, 0));
   diff.lookAt(s.aim.position);
   s.scene.add(diff);
   undo.push(() => { s.scene.remove(diff); diff.dispose(); });
@@ -869,8 +1011,8 @@ function makeTable(p) {
     mat.normalMap = tex;
     mat.normalScale.set(0.9, 0.9);
   }
-  const mesh = new THREE.Mesh(p.stand ? sweep() : new THREE.PlaneGeometry(60, 60), mat);
-  if (!p.stand) mesh.rotation.x = -Math.PI / 2;
+  const mesh = new THREE.Mesh(onSet(p) ? sweep() : new THREE.PlaneGeometry(60, 60), mat);
+  if (!onSet(p)) mesh.rotation.x = -Math.PI / 2;
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -920,7 +1062,7 @@ async function makeBook(p) {
   if (p.open > 0) { // open (without its jacket, which comes off to read it)
     p._studio ??= studioFor(p);
     const d = p.format === 'paperback' ? bulk + 2 * CARD : bulk + 2 * boardOf(p) + 2 * BLOCK_GAP;
-    return makeOpenBook({ ...p, jacket: false }, w, h, d);
+    return makeOpenBook({ ...p, jacket: false, stand: p.stand || p.float }, w, h, d);
   }
   const g = new THREE.Group();
   const add = (mesh, parent = g) => { mesh.castShadow = mesh.receiveShadow = true; parent.add(mesh); return mesh; };
@@ -1128,12 +1270,13 @@ function shadeCovered(m, { x0, x1, z, H }) {
 // that runs slantwise through the cover's reflection, so the far part of the cover shines, seen at an
 // angle, or its top left, seen from above. A direction (world axes; the cover faces up) and an offset.
 function studioFor(p) {
-  if (p.stand) {
+  if (onSet(p)) {
     // The same, for a cover facing the camera: what its middle mirrors, and the way up from there.
     const el = THREE.MathUtils.degToRad(frontOn(p) ? FRONT_ELEV : p.elevation ?? ELEV), az = THREE.MathUtils.degToRad(frontOn(p) ? 0 : p.azimuth ?? AZIM);
     const n = new THREE.Vector3(Math.sin(p.angle ?? 0), 0, Math.cos(p.angle ?? 0));
+    if (p.float) n.applyQuaternion(floatTilt(p.float, frontOn(p) ? 0 : p.azimuth ?? AZIM));
     const eye = new THREE.Vector3(-Math.sin(az) * Math.cos(el), Math.sin(el), Math.cos(az) * Math.cos(el));
-    const mid = n.multiplyScalar(2 * n.dot(eye)).sub(eye), up = new THREE.Vector3(0, 1, 0).addScaledVector(mid, -mid.y).normalize().applyAxisAngle(mid, 0.7);
+    const mid = n.multiplyScalar(2 * n.dot(eye)).sub(eye), up = new THREE.Vector3(0, 1, 1e-4).addScaledVector(mid, -mid.y).normalize().applyAxisAngle(mid, 0.7);
     return new THREE.Vector4(up.x, up.y, up.z, 0.03);
   }
   if (p.view !== 'angle') return new THREE.Vector4(-Math.SQRT1_2, 0, -Math.SQRT1_2, 0.03);

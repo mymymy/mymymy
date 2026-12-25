@@ -24,7 +24,10 @@
 				<label><input type="radio" name="mode" value="angle"><span>Angled</span></label>
 				<label><input type="radio" name="mode" value="close"><span>Close-up</span></label>
 			</div>
-			<button type="button" id="stance">Stand up</button>
+			<select name="pose" aria-label="Pose">
+				<optgroup label="One book"><option value="lie">Lying</option><option value="stand">Standing</option><option value="float">Floating</option></optgroup>
+				<optgroup label="Several books"><option value="row">Row of spines</option><option value="pile">Pile</option><option value="grid">Side by side</option></optgroup>
+			</select>
 			<div class="pager" role="group" aria-label="Pages">
 				<button type="button" id="prev" aria-label="Turn back a page">‹</button>
 				<button type="button" id="open">Open</button>
@@ -63,7 +66,37 @@
 	<button type="button" class="drawer-handle" id="handle" aria-controls="panel" aria-expanded="true">Settings</button>
 	<form class="suite-panel" id="panel" autocomplete="off">
 		<section>
-			<h2>Book</h2>
+			<h2>Books</h2>
+			<ol class="books" id="books"></ol>
+			<div class="book-tools">
+				<button type="button" id="book-add">Add a book</button>
+				<button type="button" id="book-remove">Remove</button>
+				<button type="button" id="book-back" aria-label="Move it earlier">←</button>
+				<button type="button" id="book-on" aria-label="Move it later">→</button>
+			</div>
+			<button type="button" class="link" id="book-match">Make the others the same size and binding</button>
+			<div data-setonly>
+				<label class="row"><span class="lbl">Looseness</span><input type="range" name="loose" min="0" max="100" step="1"><output data-for="loose"></output></label>
+				<label class="row" data-gap><span class="lbl">Gap</span><input type="range" name="gap" min="0" max="80" step="0.1"><output data-for="gap"></output></label>
+				<label class="row" data-grid><span class="lbl">Across</span><select name="cols"><option value="0">Automatic</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>8</option></select></label>
+			</div>
+		</section>
+
+		<section data-float>
+			<h2>Floating</h2>
+			<div class="book-tools" role="group" aria-label="Starting angles">
+				<button type="button" data-tilt="drift">Three-quarter</button>
+				<button type="button" data-tilt="back">Leaning back</button>
+				<button type="button" data-tilt="front">Face on</button>
+				<button type="button" data-tilt="spine">Spine first</button>
+			</div>
+			<label class="row"><span class="lbl">Tilt</span><input type="range" name="pitch" min="-90" max="90" step="1"><output data-for="pitch"></output></label>
+			<label class="row"><span class="lbl">Lean</span><input type="range" name="roll" min="-90" max="90" step="1"><output data-for="roll"></output></label>
+			<label class="row"><span class="lbl">Off the ground</span><input type="range" name="lift" min="0" max="200" step="5"><output data-for="lift"></output></label>
+		</section>
+
+		<section>
+			<h2>This book</h2>
 			<label class="row"><span class="lbl">Start from</span><select name="from"></select></label>
 			<div class="row"><span></span><button type="button" class="link" id="reset">Back to its settings</button></div>
 		</section>

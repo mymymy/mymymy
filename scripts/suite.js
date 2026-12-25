@@ -4,7 +4,7 @@
 // The state is kept in this browser (localStorage), with any images dropped in (IndexedDB), so a reload
 // carries on where you were. Changes to the book rebuild it; changes to the camera, the book's turn on
 // the table and the table's colour only redraw it, so they follow the mouse.
-import { supported, drawBook, adjustBook, pointOn, stillOf, extentOf, spreadOf, turnTo, openState, grabLeaf, dragLeaf, dropLeaf } from '/scripts/books.js';
+import { supported, drawBook, adjustBook, pointOn, bookOn, stillOf, extentOf, spreadOf, turnTo, openState, grabLeaf, dragLeaf, dropLeaf } from '/scripts/books.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -26,6 +26,20 @@ const HINTS = {
   open: 'Drag a page, or click it, to turn it. Drag elsewhere to move round. ← → turn too.',
 };
 const ALT = { top: 'Cover', angle: 'The spine and cover', close: 'Detail' };
+// How the book is posed: the one chosen on its own (lying, standing, floating) or all of them together.
+// Each has its usual camera, and a set the view it's best seen from first.
+const POSES = {
+  lie: { elevation: 28, azimuth: 38 }, stand: { elevation: 12, azimuth: 38 }, float: { elevation: 8, azimuth: 32 },
+  row: { elevation: 12, azimuth: -30, set: 'The spines, in a row', mode: 'top' },
+  pile: { elevation: 16, azimuth: 25, set: 'The books, in a pile', mode: 'angle' },
+  grid: { elevation: 40, azimuth: 20, set: 'The covers, side by side', mode: 'top' },
+};
+const FLOATS = { // starting points for a floating book's tilt
+  drift: { azimuth: 32, pitch: 10, roll: 9, turn: 0 }, back: { azimuth: 18, pitch: -28, roll: 14, turn: 0 },
+  front: { azimuth: 0, pitch: 0, roll: -9, turn: 0 }, spine: { azimuth: 66, pitch: 12, roll: 12, turn: 0 },
+};
+const GAP_MOST = { row: 40, grid: 80 };
+const MOST_BOOKS = 24;
 
 let projects = [], state, files = {}; // files: slot → { name, url } for images dropped in
 
@@ -94,19 +108,24 @@ const presetBook = slug => {
   const p = project(slug);
   return p ? bookFrom({ title: p.title, publisher: p.publisher, cover: p.cover, ink: p.ink, tint: p.tint, ...p.book }) : bookFrom(BLANK);
 };
-const freshView = () => ({ mode: 'top', elevation: DEF.elevation, azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span, focus: null, frame: '4/3', stand: false, open: 0, render: 'quick' });
+// The books, the one being edited (sel), the view and the size to save at. `book` is the one being edited.
+const makeState = (books, sel, view, out) => ({
+  books, sel: clamp(sel || 0, 0, books.length - 1), view, out,
+  get book() { return this.books[this.sel]; }, set book(b) { this.books[this.sel] = b; },
+  get from() { return this.book.from ?? ''; }, set from(slug) { this.book.from = slug; },
+});
+const isSet = () => !!POSES[state.view.pose].set;
+const freshArrange = () => ({ loose: { row: 0, pile: 0.35, grid: 0 }, gap: { row: 0.3, grid: 25 }, cols: 0 });
+const freshView = () => ({ mode: 'top', elevation: DEF.elevation, azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span, focus: null, frame: '4/3', pose: 'lie', float: { lift: 40, pitch: 10, roll: 9 }, arrange: freshArrange(), open: 0, render: 'quick' });
 
-// The camera's usual height, angled: lower for a standing book.
-const eyeLevel = () => state.view.stand ? 12 : DEF.elevation;
 
 // An image dropped in is kept as "file:<slot>"; anything else is a URL on the site.
 const url = src => src?.startsWith('file:') ? files[src.slice(5)]?.url : src;
 const fxById = id => state.book.effects.find(e => e.id === id);
 
-// The renderer's settings: everything the book is drawn from.
-function settings() {
-  const b = state.book, v = state.view, hard = b.format === 'hardback';
-  const [w, h, d] = b.size;
+// The renderer's settings for a book.
+function bookSettings(b) {
+  const hard = b.format === 'hardback', [w, h, d] = b.size;
   const p = {
     title: b.title, publisher: b.publisher, cover: b.cover, ink: b.ink, tint: b.tint, format: b.format,
     size: [clamp(w, 40, 500), clamp(h, 60, 600), clamp(d, 2, 120)],
@@ -121,15 +140,36 @@ function settings() {
   if (!b.lettering) p.lettering = false;
   if (b.signature && b.signature !== 16) p.signature = b.signature;
   if (b.pages) p.pages = b.pages;
-  if (v.open > 0) p.open = v.open;
-  if (v.stand) p.stand = true;
-  if (v.render === 'path') p.render = 'path';
   for (const k of ART) if (url(b[k])) p[k] = url(b[k]);
   const fx = b.effects.map(e => fxOut(e, url)).filter(Boolean);
   if (fx.length) p.effects = fx;
+  return p;
+}
+// A book's settings but for what it's set down on, which a set of books shares.
+const inSet = ({ tint, table, ...p }) => p;
+// How a set is laid out, as the renderer takes it.
+function arrangement() {
+  const { pose, arrange: a } = state.view, o = { as: pose, loose: a.loose[pose] };
+  if (pose in a.gap) o.gap = a.gap[pose];
+  if (pose === 'grid' && a.cols) o.cols = a.cols;
+  return o;
+}
+
+// The renderer's settings: everything the picture is drawn from.
+function settings() {
+  const b = state.book, v = state.view, set = isSet();
+  const p = set ? { books: state.books.map(b => inSet(bookSettings(b))), arrange: arrangement(), tint: b.tint } : bookSettings(b);
+  if (set && b.table === 'paper') p.table = 'paper';
+  if (v.pose === 'stand') p.stand = true;
+  if (v.pose === 'float') p.float = { ...v.float };
+  if (!set && v.open > 0) p.open = v.open;
+  if (v.render === 'path') p.render = 'path';
   if (v.mode !== 'top') Object.assign(p, { view: 'angle', elevation: v.elevation, azimuth: v.azimuth });
-  if (v.mode === 'close') Object.assign(p, { focus: v.focus, span: v.span });
-  else p.fill = v.fill[v.mode];
+  if (v.mode === 'close') {
+    p.span = v.span;
+    if (v.focus) p.focus = v.focus;
+    if (set) p.focusOn = state.sel;
+  } else p.fill = v.fill[v.mode];
   if (v.turn) p.angle = v.turn * Math.PI / 180;
   return p;
 }
@@ -153,9 +193,9 @@ function fxOut(e, src) {
 }
 
 // What can change without rebuilding the book, and a key for everything else.
-const adjustables = p => ({ elevation: p.elevation ?? DEF.elevation, azimuth: p.azimuth ?? DEF.azimuth, fill: p.fill, span: p.span, angle: p.angle ?? 0, tint: p.tint, render: p.render ?? null });
+const adjustables = p => ({ elevation: p.elevation ?? DEF.elevation, azimuth: p.azimuth ?? DEF.azimuth, fill: p.fill, span: p.span, angle: p.angle ?? 0, tint: p.tint, render: p.render ?? null, float: p.float, arrange: p.arrange });
 // An open book turns its pages without being rebuilt: only opening and closing it rebuilds.
-const shapeKey = p => JSON.stringify({ ...p, elevation: 0, azimuth: 0, fill: 0, angle: 0, tint: 0, open: p.open > 0, render: 0 });
+const shapeKey = p => JSON.stringify({ ...p, elevation: 0, azimuth: 0, fill: 0, angle: 0, tint: 0, open: p.open > 0, render: 0, float: !!p.float, arrange: p.arrange?.as });
 
 const persist = (() => {
   let t;
@@ -176,11 +216,10 @@ async function idb(mode, fn) {
 }
 const store = { put: (k, v) => idb('readwrite', s => s.put(v, k)), get: k => idb('readonly', s => s.get(k)), del: k => idb('readwrite', s => s.delete(k)), keys: () => idb('readonly', s => s.getAllKeys()) };
 
-// Which slots the state uses: "coverSrc" and the like, "mask-<id>" for an effect's mask.
+// Which images the books use. Each is kept under a key of its own, so that books can share one.
 function slotsInUse() {
   const used = new Set();
-  for (const k of ART) if (state.book[k]?.startsWith('file:')) used.add(state.book[k].slice(5));
-  for (const e of state.book.effects) if (e.src?.startsWith('file:')) used.add(e.src.slice(5));
+  for (const b of state.books) for (const src of [...ART.map(k => b[k]), ...b.effects.map(e => e.src)]) if (src?.startsWith('file:')) used.add(src.slice(5));
   return used;
 }
 function forgetUnused() {
@@ -190,10 +229,11 @@ function forgetUnused() {
 
 async function setFile(slot, file) {
   if (!file?.type.startsWith('image/')) return status('That isn’t an image.');
-  if (files[slot]) URL.revokeObjectURL(files[slot].url);
-  files[slot] = { name: file.name, url: URL.createObjectURL(file) };
-  store.put(slot, { name: file.name, blob: file }).catch(() => status('This image won’t be kept after a reload: the browser’s storage is full or off.'));
-  if (slot.startsWith('mask-')) { const e = fxById(slot.slice(5)); if (e) e.src = `file:${slot}`; } else state.book[slot] = `file:${slot}`;
+  const key = `${slot}-${Math.random().toString(36).slice(2, 9)}`;
+  files[key] = { name: file.name, url: URL.createObjectURL(file) };
+  store.put(key, { name: file.name, blob: file }).catch(() => status('This image won’t be kept after a reload: the browser’s storage is full or off.'));
+  if (slot.startsWith('mask-')) { const e = fxById(slot.slice(5)); if (e) e.src = `file:${key}`; } else state.book[slot] = `file:${key}`;
+  forgetUnused();
   syncSlots();
   update(true);
 }
@@ -235,7 +275,8 @@ async function rebuild() {
       if (JSON.stringify(now) !== built) adjustBook(stageEl, now);
       lastAdj = JSON.stringify(now);
     } while (again || shapeKey(settings()) !== lastKey);
-    status('');
+    status(startedSet ? 'Added four books to start a series.' : '');
+    startedSet = false;
   } catch (err) {
     console.error(err);
     lastKey = null;
@@ -263,6 +304,7 @@ function setVal(name, v) {
 
 function syncForm() {
   const b = state.book, v = state.view;
+  syncBooks();
   root.dataset.format = b.format;
   root.dataset.jacket = b.jacket ? 'on' : 'off';
   root.dataset.flaps = b.flaps ? 'on' : 'off';
@@ -306,24 +348,39 @@ function syncTrim() {
 function syncCamera() {
   const v = state.view;
   root.dataset.mode = v.mode;
-  $('#stance').textContent = v.stand ? 'Lay down' : 'Stand up';
-  $('#from').textContent = v.stand ? 'Front on' : 'From above';
+  root.dataset.pose = v.pose;
+  root.dataset.set = isSet() ? 'yes' : 'no';
+  setVal('pose', v.pose);
+  $('#from').textContent = v.pose === 'lie' || v.pose === 'grid' ? 'From above' : 'Front on';
+  for (const k of ['pitch', 'roll', 'lift']) setVal(k, v.float[k]);
+  setVal('loose', Math.round((v.arrange.loose[v.pose] ?? 0) * 100));
+  if (v.pose in GAP_MOST) { field('gap')[0].max = GAP_MOST[v.pose]; setVal('gap', v.arrange.gap[v.pose]); }
+  setVal('cols', v.arrange.cols);
   setVal('mode', v.mode);
   setVal('elevation', v.elevation);
   setVal('azimuth', v.azimuth);
   setVal('turn', v.turn);
   setVal('zoom', zoomValue());
-  $('#hint').textContent = v.open > 0 ? HINTS.open : HINTS[v.mode];
+  $('#hint').textContent = hint();
   const [a, b] = v.frame.split('/').map(Number);
   stageEl.style.setProperty('--ratio', v.frame);
   stageEl.style.setProperty('--r', a / b);
   syncOutputs(root);
 }
 
+function hint() {
+  const { mode, open, pose } = state.view;
+  if (isSet()) return mode === 'close' ? HINTS.close : 'Drag to move round. Click a book to choose it. Scroll to zoom.';
+  if (open > 0) return HINTS.open;
+  return pose === 'float' && mode !== 'close' ? 'Drag to turn and tilt the book. Click it to look closer. Scroll to zoom.' : HINTS[mode];
+}
+
 // The values beside the sliders.
 function syncOutputs(scope) {
   const v = state.view, say = {
     elevation: `${v.elevation}°`, azimuth: `${v.azimuth}°`, turn: `${v.turn}°`,
+    pitch: `${v.float.pitch}°`, roll: `${v.float.roll}°`, lift: `${v.float.lift} mm`,
+    loose: `${Math.round((v.arrange.loose[v.pose] ?? 0) * 100)}%`, gap: `${v.arrange.gap[v.pose] ?? 0} mm`,
     zoom: v.mode === 'close' ? `${v.span} mm` : `${Math.round(v.fill[v.mode] * 100)}%`,
   };
   for (const o of $$('output[data-for]', scope)) o.textContent = say[o.dataset.for];
@@ -348,28 +405,130 @@ function defaultFocus() {
 }
 function setMode(mode) {
   state.view.mode = mode;
-  if (mode === 'close' && !state.view.focus) state.view.focus = defaultFocus();
+  if (mode === 'close' && !state.view.focus && !isSet()) state.view.focus = defaultFocus();
   syncCamera();
 }
 
 function chooseBook(slug) {
-  state.from = slug;
+  const { tint, table } = state.book;
   state.book = presetBook(slug);
-  if (state.view.mode === 'close') state.view.mode = 'angle';
-  state.view.focus = null;
+  state.from = slug;
+  if (state.books.length > 1) Object.assign(state.book, { tint, table }); // they share a table
+  lookAway();
   forgetUnused();
   syncForm();
   update(true);
 }
+// The picture is of something else now: a close-up of where the last book was makes no sense.
+function lookAway() {
+  const v = state.view;
+  v.focus = null;
+  if (v.mode === 'close' && !isSet()) v.mode = 'angle';
+}
+
+// ---------- Several books, and how they're posed ----------
+function syncBooks() {
+  $('#books').replaceChildren(...state.books.map((b, i) => {
+    const li = document.createElement('li'), btn = Object.assign(document.createElement('button'), { type: 'button', className: 'book-chip', title: b.title });
+    btn.dataset.pick = i;
+    btn.setAttribute('aria-pressed', i === state.sel);
+    const sw = Object.assign(document.createElement('span'), { className: 'book-swatch' }), art = url(b.coverSrc) ?? url(b.wrapSrc);
+    sw.style.background = b.cover;
+    if (art) sw.style.backgroundImage = `url("${art}")`;
+    btn.append(sw, Object.assign(document.createElement('span'), { textContent: b.title || 'Untitled' }));
+    li.append(btn);
+    return li;
+  }));
+  const n = state.books.length;
+  $('#book-add').disabled = n >= MOST_BOOKS;
+  $('#book-remove').disabled = n < 2;
+  $('#book-back').disabled = state.sel === 0;
+  $('#book-on').disabled = state.sel === n - 1;
+  $('#book-match').hidden = n < 2;
+}
+function pickBook(i) {
+  if (i === state.sel || !state.books[i]) return;
+  state.sel = i;
+  state.view.open = 0;
+  lookAway();
+  syncForm();
+  update(true);
+}
+function addBook() { // another like this one, after it
+  state.books.splice(state.sel + 1, 0, structuredClone(state.book));
+  pickBook(state.sel + 1);
+}
+function removeBook() {
+  state.books.splice(state.sel, 1);
+  state.sel = Math.min(state.sel, state.books.length - 1);
+  state.view.open = 0;
+  lookAway();
+  forgetUnused();
+  syncForm();
+  update(true);
+}
+function moveBook(by) {
+  const { books, sel } = state;
+  [books[sel], books[sel + by]] = [books[sel + by], books[sel]];
+  state.sel += by;
+  state.view.focus = null;
+  syncBooks();
+  update(true);
+}
+// Make every other book the same size and make as this one; its words, colours and art stay its own.
+const MAKE = ['format', 'size', 'spine', 'binding', 'board', 'card', 'scored', 'finish', 'signature', 'pages', 'gsm', 'vol', 'jacket', 'flaps', 'flapWidth', 'endpaper', 'headband', 'lettering'];
+function matchBooks() {
+  const b = state.book, fx = b.effects.filter(e => e.on !== 'mask');
+  for (const o of state.books) {
+    if (o === b) continue;
+    for (const k of MAKE) o[k] = structuredClone(b[k]);
+    o.effects = [...o.effects.filter(e => e.on === 'mask'), ...structuredClone(fx)];
+  }
+  update(true);
+  status('The other books are now made like this one.');
+}
+// A colour, its hue moved round.
+function hueBy(hex, deg) {
+  const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255), hi = Math.max(...c), lo = Math.min(...c), d = hi - lo, l = (hi + lo) / 2;
+  const sat = Math.max(0.4, d ? d / (1 - Math.abs(2 * l - 1)) : 0), h = d ? (hi === c[0] ? (c[1] - c[2]) / d + 6 : hi === c[1] ? (c[2] - c[0]) / d + 2 : (c[0] - c[1]) / d + 4) * 60 : 0;
+  const at = n => { const k = (n + (h + deg + 360) / 30) % 12; return Math.round(255 * (l - sat * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
+  return '#' + [0, 8, 4].map(n => at(n).toString(16).padStart(2, '0')).join('');
+}
+function setPose(pose) {
+  const v = state.view, was = POSES[v.pose], now = POSES[pose];
+  v.pose = pose;
+  // A set starts from where it's best seen. Between a book's own poses, only a camera left as it usually
+  // is goes to where it usually is for the new one.
+  for (const k of ['elevation', 'azimuth']) if (now.set || was.set || v[k] === was[k]) v[k] = now[k];
+  if (now.set || was.set) v.turn = 0;
+  v.focus = null;
+  if (now.set) {
+    if (!was.set && v.mode !== 'close') v.mode = now.mode;
+    if (state.books.length === 1) { // something to start a series from
+      const b = state.book;
+      for (const deg of [150, 40, 200, 95]) {
+        const c = structuredClone(b);
+        c.cover = hueBy(b.cover, deg);
+        if (b.under === b.cover) c.under = c.cover;
+        state.books.push(c);
+      }
+      startedSet = true;
+    }
+  } else if (v.mode === 'close') v.focus = defaultFocus();
+  syncForm();
+  update(true);
+}
+let startedSet = false; // say so, once they're drawn
 
 function onInput(e) {
   const el = e.target;
   if (el.type === 'file' || el.closest('#fx-tpl')) return;
   if (el.closest('.fx')) return onFx(el);
+  if (el.name === 'title' || el.name === 'cover') queueMicrotask(syncBooks); // once it's changed
   const b = state.book, v = state.view, val = el.type === 'checkbox' ? el.checked : el.value;
   switch (el.name) {
     case 'from': return chooseBook(val);
-    case 'title': case 'publisher': case 'cover': case 'ink': case 'endpaper': case 'tint': case 'spine': case 'binding': case 'card': case 'finish': b[el.name] = val; break;
+    case 'title': case 'publisher': case 'cover': case 'ink': case 'endpaper': case 'spine': case 'binding': case 'card': case 'finish': b[el.name] = val; break;
     case 'scored': b.scored = val === 'on'; break;
     case 'lettering': b.lettering = val; break;
     case 'format': b.format = val; root.dataset.format = val; renderEffects(); break; // renderEffects also relabels the slots
@@ -393,7 +552,13 @@ function onInput(e) {
       for (const el of [one, two, striped]) el.disabled = none.checked;
       break;
     }
-    case 'paper': b.table = val ? 'paper' : 'plain'; break;
+    case 'tint': for (const o of state.books) o.tint = val; break;
+    case 'paper': for (const o of state.books) o.table = val ? 'paper' : 'plain'; break;
+    case 'pose': return setPose(val);
+    case 'pitch': case 'roll': case 'lift': v.float[el.name] = +val; break;
+    case 'loose': v.arrange.loose[v.pose] = +val / 100; break;
+    case 'gap': v.arrange.gap[v.pose] = +val; break;
+    case 'cols': v.arrange.cols = +val; break;
     case 'mode': setMode(val); break;
     case 'frame': v.frame = val; syncCamera(); break;
     case 'render': v.render = val; break;
@@ -511,7 +676,11 @@ const sitePath = src => src.startsWith('file:') ? `/images/${state.from || 'new-
 // The project's "book" settings, and any of its colours that changed. A colour the project already sets
 // in "book" (for the 3D book only) stays there; any other goes beside it, where the page uses it too.
 function bookSnippet() {
-  const b = state.book, hard = b.format === 'hardback', proj = project(state.from), lines = [], o = {};
+  const { o, beside } = bookOut(state.book, project(state.from));
+  return [...beside, `"book": ${block(o)}`].join('\n');
+}
+function bookOut(b, proj) {
+  const hard = b.format === 'hardback', lines = [], o = {};
   o.format = b.format;
   o.size = b.size;
   if (hard && b.spine === 'square') o.spine = 'square';
@@ -536,8 +705,13 @@ function bookSnippet() {
   if (!b.lettering) o.lettering = false;
   if (b.signature && b.signature !== 16) o.signature = b.signature;
   Object.assign(o, { pages: b.pages, gsm: b.gsm, vol: b.vol });
-  lines.push(`"book": ${block(o)}`);
-  return lines.join('\n');
+  return { o, beside: lines };
+}
+// A book as one of a set's: its project's slug, if it's just as it is there, or its settings in full.
+function setOut(b) {
+  if (project(b.from) && JSON.stringify(inSet(bookSettings(presetBook(b.from)))) === JSON.stringify(inSet(bookSettings(b)))) return b.from;
+  const { tint, table, ...o } = bookOut(b).o;
+  return { title: b.title, publisher: b.publisher, cover: b.cover, ink: b.ink, ...o };
 }
 
 // One entry for the project's "images", showing the book as it is now.
@@ -548,12 +722,17 @@ function imageSnippet() {
     if (v.elevation !== DEF.elevation) o.elevation = v.elevation;
     if (v.azimuth !== DEF.azimuth) o.azimuth = v.azimuth;
   }
-  if (v.mode === 'close') Object.assign(o, { focus: v.focus, span: v.span });
-  else if (Math.abs(v.fill[v.mode] - DEF.fill[v.mode]) > 0.004) o.fill = v.fill[v.mode];
-  if (v.stand) o.stand = true;
+  if (v.mode === 'close') {
+    if (v.focus) o.focus = v.focus;
+    if (isSet()) o.focusOn = state.sel;
+    o.span = v.span;
+  } else if (Math.abs(v.fill[v.mode] - DEF.fill[v.mode]) > 0.004) o.fill = v.fill[v.mode];
+  if (v.pose === 'stand') o.stand = true;
+  if (v.pose === 'float') o.float = v.float;
+  if (isSet()) Object.assign(o, { arrange: arrangement(), books: state.books.map(setOut), ...(state.book.tint !== project(state.from)?.tint && { tint: state.book.tint }), ...(state.book.table === 'paper' && { table: 'paper' }) });
   if (v.turn) o.angle = +(v.turn * Math.PI / 180).toFixed(4);
-  if (v.open) o.open = v.open;
-  return inline({ kind: 'cover', ratio: v.frame, alt: ALT[v.mode], ...(Object.keys(o).length ? { book: o } : {}) });
+  if (v.open && !isSet()) o.open = v.open;
+  return inline({ kind: 'cover', ratio: v.frame, alt: v.mode !== 'close' && POSES[v.pose].set || ALT[v.mode], ...(Object.keys(o).length ? { book: o } : {}) });
 }
 
 function writeOut() {
@@ -597,7 +776,7 @@ async function save(btn) {
 
 // ---------- Opening the book and turning its pages ----------
 // state.view.open: how many turns lie open (0: closed; the front cover is the first).
-const units = () => spreadOf(settings(), 0).units;
+const units = () => spreadOf(bookSettings(state.book), 0).units;
 
 // How thick the whole book is: the bulk, with the boards (or cover) either side.
 function wholeBook(b) {
@@ -617,7 +796,7 @@ function syncPages() {
 }
 function syncOpen() {
   const v = state.view, n = Math.min(v.open, units());
-  const { left, right, pages } = spreadOf(settings(), n);
+  const { left, right, pages } = spreadOf(bookSettings(state.book), n);
   const num = x => /^\d+$/.test(x ?? '');
   const here = n === 0 ? '' : [left, right].filter(num).join('–');
   if (document.activeElement !== pageEl) pageEl.value = here;
@@ -627,7 +806,7 @@ function syncOpen() {
   $('#prev').disabled = n === 0;
   $('#next').disabled = n >= units();
   root.dataset.open = n > 0 ? 'yes' : 'no';
-  $('#hint').textContent = n > 0 ? HINTS.open : HINTS[v.mode];
+  $('#hint').textContent = hint();
 }
 
 // Go to a page, by its number as typed in the page box: the opening it's on. Past the end, the last page.
@@ -635,7 +814,7 @@ const pageEl = $('#page');
 function goToPage(text) {
   const typed = /\d+/.exec(text);
   if (typed) {
-    const page = clamp(+typed[0], 1, spreadOf(settings(), 0).pages);
+    const page = clamp(+typed[0], 1, spreadOf(bookSettings(state.book), 0).pages);
     // Turned past: the leaves before it, the front cover and, in a hardback, the free endpaper.
     goTo(Math.floor(page / 2) + (state.book.format === 'paperback' ? 1 : 2));
   }
@@ -646,7 +825,7 @@ function goToPage(text) {
 function goTo(n) {
   const v = state.view;
   n = clamp(Math.round(n), 0, units());
-  if (n === v.open || !canDraw) return;
+  if (n === v.open || !canDraw || isSet()) return;
   const was = v.open;
   if (was > 0 && openState(stageEl)) {
     v.open = n > 0 ? n : was;
@@ -680,7 +859,7 @@ stageEl.addEventListener('pointerdown', e => {
     return;
   }
   if (touches.size > 1) return;
-  if (v.open > 0) { // a page to turn?
+  if (v.open > 0 && !isSet()) { // a page to turn?
     const got = grabLeaf(stageEl, e.clientX, e.clientY);
     if (got) {
       drag = { leaf: got.dir, x: e.clientX, y: e.clientY, moved: false };
@@ -688,7 +867,7 @@ stageEl.addEventListener('pointerdown', e => {
       return;
     }
   }
-  drag = { x: e.clientX, y: e.clientY, moved: false, el: v.elevation, az: v.azimuth, turn: v.turn };
+  drag = { x: e.clientX, y: e.clientY, moved: false, el: v.elevation, az: v.azimuth, turn: v.turn, pitch: v.float.pitch };
   stageEl.setPointerCapture(e.pointerId);
 });
 stageEl.addEventListener('pointermove', e => {
@@ -708,11 +887,12 @@ stageEl.addEventListener('pointermove', e => {
   drag.moved = true;
   if (drag.leaf) { dragLeaf(stageEl, e.clientX); return; }
   stageEl.classList.add('dragging');
-  if (v.mode === 'top') v.turn = clamp(Math.round((drag.turn + dx * (v.stand ? 0.3 : -0.15)) * 2) / 2, -180, 180);
+  if (v.mode === 'top') v.turn = clamp(Math.round((drag.turn + dx * (v.pose === 'lie' || v.pose === 'grid' ? -0.15 : 0.3)) * 2) / 2, -180, 180);
   else {
     v.azimuth = ((Math.round(drag.az + dx * 0.3) + 540) % 360) - 180;
-    v.elevation = clamp(Math.round(drag.el + dy * 0.25), 5, 85);
+    if (v.pose !== 'float') v.elevation = clamp(Math.round(drag.el + dy * 0.25), 5, 85);
   }
+  if (v.pose === 'float') v.float.pitch = clamp(Math.round(drag.pitch + dy * 0.35), -90, 90);
   syncCamera();
   update();
 });
@@ -741,6 +921,14 @@ stageEl.addEventListener('pointerup', endDrag);
 stageEl.addEventListener('pointercancel', endDrag);
 
 function lookAt(x, y) {
+  if (isSet()) { // choose the book; close up, look there too
+    const i = bookOn(stageEl, x, y);
+    if (i == null) return;
+    const at = state.view.mode === 'close' ? pointOn(stageEl, x, y) : null;
+    pickBook(i);
+    if (at) { state.view.focus = at; update(true); }
+    return;
+  }
   const at = pointOn(stageEl, x, y);
   if (!at) return;
   state.view.focus = at;
@@ -818,7 +1006,11 @@ document.addEventListener('drop', e => {
   const file = e.dataTransfer?.files[0], slot = e.target.closest?.('.slot');
   if (!file) return;
   if (slot) setFile(slot.dataset.slot, file);
-  else if (e.target.closest?.('.stage')) setFile('coverSrc', file);
+  else if (e.target.closest?.('.stage')) {
+    const i = isSet() ? bookOn(stageEl, e.clientX, e.clientY) : null;
+    if (i != null) pickBook(i);
+    setFile('coverSrc', file);
+  }
 });
 
 // ---------- Start ----------
@@ -840,8 +1032,16 @@ async function start() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(KEY)); } catch { /* start afresh */ }
   if (saved?.book && saved.view) {
-    state = { from: saved.from ?? '', book: bookFrom(saved.book), view: { ...freshView(), ...saved.view, fill: { ...DEF.fill, ...saved.view.fill } }, out: saved.out ?? 3200 };
-  } else state = { from: projects[0]?.slug ?? '', book: presetBook(projects[0]?.slug), view: freshView(), out: 3200 };
+    const fresh = freshView(), was = saved.view, arr = was.arrange ?? {};
+    const books = (saved.books?.length ? saved.books : [{ ...saved.book, from: saved.from ?? '' }]).map(bookFrom);
+    const view = {
+      ...fresh, ...was, fill: { ...fresh.fill, ...was.fill }, float: { ...fresh.float, ...was.float },
+      arrange: { ...fresh.arrange, ...arr, loose: { ...fresh.arrange.loose, ...arr.loose }, gap: { ...fresh.arrange.gap, ...arr.gap } },
+      pose: POSES[was.pose] ? was.pose : was.stand ? 'stand' : 'lie',
+    };
+    delete view.stand;
+    state = makeState(books, saved.sel, view, saved.out ?? 3200);
+  } else state = makeState([{ ...presetBook(projects[0]?.slug), from: projects[0]?.slug ?? '' }], 0, freshView(), 3200);
 
   // Bring back the images dropped in last time, and forget any no longer used.
   try {
@@ -852,8 +1052,11 @@ async function start() {
       if (rec?.blob) files[k] = { name: rec.name, url: URL.createObjectURL(rec.blob) };
     }
   } catch { /* no storage: images last until the page is closed */ }
-  for (const k of ART) if (state.book[k]?.startsWith('file:') && !files[state.book[k].slice(5)]) delete state.book[k];
-  for (const e of state.book.effects) if (e.src?.startsWith('file:') && !files[e.src.slice(5)]) delete e.src;
+  const gone = src => src?.startsWith('file:') && !files[src.slice(5)];
+  for (const b of state.books) {
+    for (const k of ART) if (gone(b[k])) delete b[k];
+    for (const e of b.effects) if (gone(e.src)) delete e.src;
+  }
 
   root.addEventListener('input', onInput);
   root.addEventListener('change', e => { if (e.target.type === 'file' && e.target.files[0]) { setFile(e.target.closest('.slot').dataset.slot, e.target.files[0]); e.target.value = ''; } });
@@ -871,11 +1074,17 @@ async function start() {
     else if (t.dataset.add) addEffect(t.dataset.add);
     else if (t.dataset.copy) copy(t.dataset.copy, t);
     else if (t.id === 'reset') chooseBook(state.from);
-    else if (t.id === 'reset-camera') { Object.assign(state.view, { elevation: eyeLevel(), azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span }); syncCamera(); update(); }
-    else if (t.id === 'stance') { // a camera left at its usual height goes to the usual height for the new stance
-      const v = state.view, usual = v.elevation === eyeLevel();
-      v.stand = !v.stand;
-      if (usual) v.elevation = eyeLevel();
+    else if (t.id === 'reset-camera') { Object.assign(state.view, { elevation: POSES[state.view.pose].elevation, azimuth: POSES[state.view.pose].azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span }); syncCamera(); update(); }
+    else if (t.dataset.pick) pickBook(+t.dataset.pick);
+    else if (t.id === 'book-add') addBook();
+    else if (t.id === 'book-remove') removeBook();
+    else if (t.id === 'book-back') moveBook(-1);
+    else if (t.id === 'book-on') moveBook(1);
+    else if (t.id === 'book-match') matchBooks();
+    else if (t.dataset.tilt) {
+      const { pitch, roll, ...cam } = FLOATS[t.dataset.tilt], v = state.view;
+      Object.assign(v, cam, { mode: 'angle', elevation: POSES.float.elevation });
+      Object.assign(v.float, { pitch, roll });
       syncCamera();
       update(true);
     }

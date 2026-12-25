@@ -65,7 +65,15 @@ function figure(img, p, { eager = false, sizes = '100vw' } = {}) {
   const kind = img.kind || 'cover';
   let inner, book = '';
   if (kind === 'cover') {
-    const data = { title: p.title, publisher: p.publisher, cover: p.cover, ink: p.ink, tint: p.tint, ...p.book, ...(img.book || {}) };
+    const of = p => ({ title: p.title, publisher: p.publisher, cover: p.cover, ink: p.ink, tint: p.tint, ...p.book });
+    const data = { ...of(p), ...(img.book || {}) };
+    // Several books together: each a project, by its slug, or a book's settings.
+    if (data.books) data.books = data.books.map(b => {
+      if (typeof b !== 'string') return b;
+      const other = projects.find(x => x.slug === b);
+      if (!other) throw new Error(`${p.slug}: no project "${b}" to show in a set of books`);
+      return of(other);
+    });
     book = ` data-book="${esc(JSON.stringify(data))}"`;
   }
   if (kind === 'spread') {
@@ -75,7 +83,7 @@ function figure(img, p, { eager = false, sizes = '100vw' } = {}) {
   } else {
     inner = `<div class="ph-book"><span class="ph-title">${esc(p.title)}</span><span class="ph-imprint">${esc(p.publisher)}</span></div>`;
   }
-  const hasArt = kind === 'cover' && (img.book?.coverSrc || p.book?.coverSrc || img.book?.wrapSrc || p.book?.wrapSrc);
+  const hasArt = kind === 'cover' && (img.book?.coverSrc || p.book?.coverSrc || img.book?.wrapSrc || p.book?.wrapSrc || img.book?.books);
   const note = hasArt ? '' : `<figcaption class="ph-note">${kind === 'cover' ? 'Cover art to come' : `${esc(img.alt)} · image to come`}</figcaption>`;
   return `<figure class="media ph ph--${kind}" style="${style}"${book} role="img" aria-label="${esc(img.alt)}${hasArt ? '' : ' (placeholder)'}">${inner}${note}</figure>`;
 }
