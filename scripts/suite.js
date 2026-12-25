@@ -94,7 +94,10 @@ const presetBook = slug => {
   const p = project(slug);
   return p ? bookFrom({ title: p.title, publisher: p.publisher, cover: p.cover, ink: p.ink, tint: p.tint, ...p.book }) : bookFrom(BLANK);
 };
-const freshView = () => ({ mode: 'top', elevation: DEF.elevation, azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span, focus: null, frame: '4/3', open: 0, render: 'quick' });
+const freshView = () => ({ mode: 'top', elevation: DEF.elevation, azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span, focus: null, frame: '4/3', stand: false, open: 0, render: 'quick' });
+
+// The camera's usual height, angled: lower for a standing book.
+const eyeLevel = () => state.view.stand ? 12 : DEF.elevation;
 
 // An image dropped in is kept as "file:<slot>"; anything else is a URL on the site.
 const url = src => src?.startsWith('file:') ? files[src.slice(5)]?.url : src;
@@ -119,6 +122,7 @@ function settings() {
   if (b.signature && b.signature !== 16) p.signature = b.signature;
   if (b.pages) p.pages = b.pages;
   if (v.open > 0) p.open = v.open;
+  if (v.stand) p.stand = true;
   if (v.render === 'path') p.render = 'path';
   for (const k of ART) if (url(b[k])) p[k] = url(b[k]);
   const fx = b.effects.map(e => fxOut(e, url)).filter(Boolean);
@@ -302,6 +306,8 @@ function syncTrim() {
 function syncCamera() {
   const v = state.view;
   root.dataset.mode = v.mode;
+  $('#stance').textContent = v.stand ? 'Lay down' : 'Stand up';
+  $('#from').textContent = v.stand ? 'Front on' : 'From above';
   setVal('mode', v.mode);
   setVal('elevation', v.elevation);
   setVal('azimuth', v.azimuth);
@@ -544,6 +550,7 @@ function imageSnippet() {
   }
   if (v.mode === 'close') Object.assign(o, { focus: v.focus, span: v.span });
   else if (Math.abs(v.fill[v.mode] - DEF.fill[v.mode]) > 0.004) o.fill = v.fill[v.mode];
+  if (v.stand) o.stand = true;
   if (v.turn) o.angle = +(v.turn * Math.PI / 180).toFixed(4);
   if (v.open) o.open = v.open;
   return inline({ kind: 'cover', ratio: v.frame, alt: ALT[v.mode], ...(Object.keys(o).length ? { book: o } : {}) });
@@ -701,7 +708,7 @@ stageEl.addEventListener('pointermove', e => {
   drag.moved = true;
   if (drag.leaf) { dragLeaf(stageEl, e.clientX); return; }
   stageEl.classList.add('dragging');
-  if (v.mode === 'top') v.turn = clamp(Math.round((drag.turn - dx * 0.15) * 2) / 2, -180, 180);
+  if (v.mode === 'top') v.turn = clamp(Math.round((drag.turn + dx * (v.stand ? 0.3 : -0.15)) * 2) / 2, -180, 180);
   else {
     v.azimuth = ((Math.round(drag.az + dx * 0.3) + 540) % 360) - 180;
     v.elevation = clamp(Math.round(drag.el + dy * 0.25), 5, 85);
@@ -864,7 +871,14 @@ async function start() {
     else if (t.dataset.add) addEffect(t.dataset.add);
     else if (t.dataset.copy) copy(t.dataset.copy, t);
     else if (t.id === 'reset') chooseBook(state.from);
-    else if (t.id === 'reset-camera') { Object.assign(state.view, { elevation: DEF.elevation, azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span }); syncCamera(); update(); }
+    else if (t.id === 'reset-camera') { Object.assign(state.view, { elevation: eyeLevel(), azimuth: DEF.azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span }); syncCamera(); update(); }
+    else if (t.id === 'stance') { // a camera left at its usual height goes to the usual height for the new stance
+      const v = state.view, usual = v.elevation === eyeLevel();
+      v.stand = !v.stand;
+      if (usual) v.elevation = eyeLevel();
+      syncCamera();
+      update(true);
+    }
     else if (t.id === 'save') save(t);
     else if (t.id === 'open') goTo(state.view.open > 0 ? 0 : 1);
     else if (t.id === 'prev') goTo(state.view.open - 1);
