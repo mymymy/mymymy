@@ -261,7 +261,7 @@ function fitCamera(s, aspect) {
   const footW = w * c + h * n, footH = h * c + w * n;
   const dist = Math.max((footH / s.fill) / 2 / t, (footW / s.fill) / 2 / (t * aspect));
   // Frame the book a touch up and to the left, leaving room for the shadow falling down and right.
-  const off = Math.min(footW, footH) * 0.05;
+  const off = Math.min(footW, footH) * 0.05 / (s.books ? 2 * s.k : 1); // several books' shadows are no longer than one's
   cam.up.set(0, 0, -1);
   cam.position.set(cx + off, d + dist, cz + off);
   cam.lookAt(cx + off, 0, cz + off);
