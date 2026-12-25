@@ -610,14 +610,29 @@ function syncPages() {
 }
 function syncOpen() {
   const v = state.view, n = Math.min(v.open, units());
-  const { left, right } = spreadOf(settings(), n);
+  const { left, right, pages } = spreadOf(settings(), n);
   const num = x => /^\d+$/.test(x ?? '');
-  $('#spread').textContent = n === 0 ? 'Closed' : num(left) && num(right) ? `Pages ${left}–${right}` : [left, right].filter(Boolean).join(' · ');
+  const here = n === 0 ? '' : [left, right].filter(num).join('–');
+  if (document.activeElement !== pageEl) pageEl.value = here;
+  pageEl.disabled = !canDraw;
+  $('#spread').textContent = `of ${pages}` + (n === 0 ? ' · Closed' : here ? '' : ` · ${[...new Set([left, right])].filter(Boolean).join(', ')}`);
   $('#open').textContent = n > 0 ? 'Close' : 'Open';
   $('#prev').disabled = n === 0;
   $('#next').disabled = n >= units();
   root.dataset.open = n > 0 ? 'yes' : 'no';
   $('#hint').textContent = n > 0 ? HINTS.open : HINTS[v.mode];
+}
+
+// Go to a page, by its number as typed in the page box: the opening it's on. Past the end, the last page.
+const pageEl = $('#page');
+function goToPage(text) {
+  const typed = /\d+/.exec(text);
+  if (typed) {
+    const page = clamp(+typed[0], 1, spreadOf(settings(), 0).pages);
+    // Turned past: the leaves before it, the front cover and, in a hardback, the free endpaper.
+    goTo(Math.floor(page / 2) + (state.book.format === 'paperback' ? 1 : 2));
+  }
+  syncOpen(); // tidies up what was typed
 }
 
 // Go to n turns: in an open book the pages turn where they are; opening or closing it rebuilds it.
@@ -629,7 +644,7 @@ function goTo(n) {
   if (was > 0 && openState(stageEl)) {
     v.open = n > 0 ? n : was;
     const go = turnTo(stageEl, n);
-    go.then(() => { if (n === 0) { v.open = 0; syncOpen(); update(true); } });
+    go.then(at => { if (n === 0 && at === 0) { v.open = 0; syncOpen(); update(true); } });
     syncOpen();
     update();
     return;
@@ -736,6 +751,53 @@ stageEl.addEventListener('wheel', e => {
   update();
 }, { passive: false });
 
+// ---------- On a phone, the panel is a drawer: drag its handle up or down, or tap it ----------
+// It stays where it's let go; let go near the foot, or flicked down, it drops out of the way, leaving
+// the handle; flicked up, it opens further. The stage is only resized once it's let go.
+const drawer = $('#drawer'), handle = $('#handle'), DRAWER_KEY = 'book-suite-drawer', TOP = 0.88, HALF = 0.5;
+let drawn = 0.25, lastDrawn = HALF, pull = null; // drawn: how much of the screen it takes (0: down)
+function setDrawer(to, settled = true) {
+  drawn = to;
+  drawer.style.setProperty('--drawer', `${to * 100}%`);
+  if (!settled) { delete drawer.dataset.down; return; }
+  if (to > 0) lastDrawn = to;
+  drawer.toggleAttribute('data-down', to === 0);
+  handle.setAttribute('aria-expanded', to > 0);
+  root.style.setProperty('--rest', `${Math.min(to, 0.6) * 100}%`); // some stage is always left to see
+  try { localStorage.setItem(DRAWER_KEY, to); } catch { /* it opens as usual next time */ }
+}
+handle.addEventListener('pointerdown', e => {
+  if (e.button !== 0 || pull) return;
+  handle.setPointerCapture(e.pointerId);
+  pull = { id: e.pointerId, y: e.clientY, t: e.timeStamp, from: drawer.offsetHeight, was: drawn, speed: 0, moved: false, y0: e.clientY };
+});
+handle.addEventListener('pointermove', e => {
+  if (pull?.id !== e.pointerId) return;
+  if (!pull.moved && Math.abs(e.clientY - pull.y0) < 5) return;
+  pull.moved = true;
+  drawer.classList.add('dragging');
+  const dt = e.timeStamp - pull.t;
+  if (dt > 0) { pull.speed = 0.6 * (pull.y - e.clientY) / dt + 0.4 * pull.speed; pull.y = e.clientY; pull.t = e.timeStamp; } // px a ms, up
+  setDrawer(clamp((pull.from + pull.y0 - e.clientY) / root.clientHeight, 0.001, TOP), false);
+});
+const letGo = e => {
+  if (pull?.id !== e.pointerId) return;
+  const { moved, speed, t, was } = pull;
+  pull = null;
+  drawer.classList.remove('dragging');
+  if (!moved) { if (e.type === 'pointercancel') setDrawer(was); return; } // a tap: click sees to it
+  handle.dataset.dragged = '';
+  setTimeout(() => delete handle.dataset.dragged); // the click that ends a drag isn't a tap
+  const flick = e.timeStamp - t < 80 ? speed : 0;
+  if (flick > 0.5) setDrawer(drawn < HALF ? HALF : TOP);
+  else if (flick < -0.5) setDrawer(drawn > HALF + 0.1 ? HALF : 0);
+  else setDrawer(drawn < 0.14 ? 0 : drawn);
+};
+handle.addEventListener('pointerup', letGo);
+handle.addEventListener('pointercancel', letGo);
+handle.addEventListener('click', () => { if (!('dragged' in handle.dataset)) setDrawer(drawn > 0 ? 0 : lastDrawn); });
+try { const was = localStorage.getItem(DRAWER_KEY); if (was !== null && +was >= 0 && +was <= TOP) setDrawer(+was); } catch { /* as it comes */ }
+
 // Dropped files: on a slot, into it; on the book, as its front cover; anywhere else, ignored.
 document.addEventListener('dragover', e => {
   e.preventDefault();
@@ -788,6 +850,12 @@ async function start() {
 
   root.addEventListener('input', onInput);
   root.addEventListener('change', e => { if (e.target.type === 'file' && e.target.files[0]) { setFile(e.target.closest('.slot').dataset.slot, e.target.files[0]); e.target.value = ''; } });
+  pageEl.addEventListener('focus', () => pageEl.select());
+  pageEl.addEventListener('keydown', e => {
+    if (e.key === 'Enter') pageEl.blur(); // which goes there, if it was changed
+    else if (e.key === 'Escape') { pageEl.value = ''; pageEl.blur(); }
+  });
+  pageEl.addEventListener('blur', () => goToPage(pageEl.value));
   root.addEventListener('click', e => {
     const t = e.target.closest('button');
     if (!t) return;

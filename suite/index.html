@@ -28,6 +28,7 @@
 				<button type="button" id="prev" aria-label="Turn back a page">‹</button>
 				<button type="button" id="open">Open</button>
 				<button type="button" id="next" aria-label="Turn the page">›</button>
+				<label class="page-box"><span>Page</span> <input type="text" id="page" inputmode="numeric" enterkeyhint="go" autocomplete="off" placeholder="–" aria-describedby="spread"></label>
 				<output id="spread" aria-live="polite"></output>
 			</div>
 			<label class="bar-field"><span>Frame</span>
@@ -57,6 +58,8 @@
 		</footer>
 	</main>
 
+	<div class="suite-drawer" id="drawer">
+	<button type="button" class="drawer-handle" id="handle" aria-controls="panel" aria-expanded="true">Settings</button>
 	<form class="suite-panel" id="panel" autocomplete="off">
 		<section>
 			<h2>Book</h2>
@@ -244,6 +247,7 @@
 			<p class="note" id="files-note" hidden>Images you dropped in are kept in this browser only. To use these settings on the site, put them in the project’s folder in images/.</p>
 		</section>
 	</form>
+	</div>
 </div>
 
 <template id="fx-tpl">

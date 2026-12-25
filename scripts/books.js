@@ -425,18 +425,31 @@ function liveDraw(s) {
 }
 
 // Move s's open book from `from` turns to `to`, a leaf at a time (several go over quickly, one by one).
+// A long way, it's a riffle: RIFFLE leaves are seen to turn, while the rest go over with them.
 // Resolves with where it ends up, or with where it was stopped if something else moved it first.
+const RIFFLE = 8;
 function animate(s, from, to, ms) {
   if (s.raf) { cancelAnimationFrame(s.raf); s.settle?.(s.rig.at); }
-  const rig = s.rig, span = Math.abs(to - from);
+  const rig = s.rig, long = Math.abs(to - from) > RIFFLE + 1;
+  if (long) from = Math.round(from);
+  const span = Math.abs(to - from), way = Math.sign(to - from);
   ms ??= span <= 1 ? 750 * Math.max(0.35, span) : Math.min(1800, 650 + 90 * span);
+  // How far along a riffle is, k of the way through its time. The first leaf and the last turn as
+  // themselves; between them, the leaves going over are counted off evenly.
+  const riffle = k => {
+    const u = Math.min(RIFFLE - 1e-6, k * RIFFLE), i = Math.floor(u);
+    const gone = i === 0 ? 0 : i === RIFFLE - 1 ? span - 1 : 1 + Math.floor((span - 2) * (u - 1) / (RIFFLE - 2));
+    rig.skim = i > 0 && i < RIFFLE - 1 ? to : null;
+    return k >= 1 ? span : gone + u - i;
+  };
+  rig.skim = null;
   rig.dir = to >= from ? 1 : -1;
   return new Promise(done => {
     const t0 = performance.now();
     s.settle = done;
     const step = now => {
       const k = Math.min(1, (now - t0) / ms);
-      rig.set(from + (to - from) * k);
+      rig.set(long ? from + way * riffle(k) : from + (to - from) * k);
       liveDraw(s);
       if (k < 1) { s.raf = requestAnimationFrame(step); return; }
       s.raf = 0; s.settle = null;
@@ -1854,9 +1867,18 @@ async function makeOpenBook(p, w, h, d) {
   const epMat = side => new THREE.MeshStandardMaterial({ color: endpaper, roughness: 0.9, side });
   const pageCache = new Map();
   const ppmm = Math.min(7, Math.max(3.5, (p._ppmm || 4) * 1.2)); // px per mm of a page
+  const PAGES_KEPT = 24; // faces drawn and kept: enough to turn back and forth without drawing them again
   const pageMat = (k, back) => {
+    // Riffling (rig.skim: where to), the leaves flying past aren't each drawn: they all show the pages
+    // it will open at.
+    if (rig.skim != null) k = Math.max(0, Math.min(nb - 1, rig.skim - (back ? 2 : 1)));
     const l = leaves[k], key = `${k}${back ? 'v' : 'r'}`;
     if (!pageCache.has(key)) {
+      const shown = new Set([rightTop, leftTop, turning].flatMap(sh => [sh.a.material, sh.b.material]));
+      for (const [old, m] of pageCache) {
+        if (pageCache.size < PAGES_KEPT) break;
+        if (!shown.has(m)) { m.map?.dispose(); m.dispose(); pageCache.delete(old); }
+      }
       const side = back ? THREE.BackSide : THREE.FrontSide;
       pageCache.set(key, l.ep ? epMat(side)
         : new THREE.MeshStandardMaterial({ map: pageTexture(p, 2 * l.j + (back ? 2 : 1), Wl / MM, 2 * Ye / MM, back, ppmm), roughness: 0.88, side }));
@@ -2088,8 +2110,8 @@ async function makeOpenBook(p, w, h, d) {
   });
   const showSheet = (sh, k) => {
     sh.a.visible = sh.b.visible = k >= 0;
-    if (k < 0 || sh.k === k) return;
     sh.k = k;
+    if (k < 0) return;
     sh.a.material = pageMat(k, false);
     sh.b.material = pageMat(k, true);
   };
@@ -2346,7 +2368,7 @@ async function makeOpenBook(p, w, h, d) {
     const liftOf = k => gA.lift[k] + (gB.lift[k] - gA.lift[k]) * gk, leanOf = k => gA.lean[k] + (gB.lean[k] - gA.lean[k]) * gk;
     const topSplay = 0.12 + 0.38 * stiff; // the top leaves: upright out of a tight gutter, leaning out of a stiff one
     const rootOf = k => { const P = L.S(leaves[k].u), up = liftOf(k); return [P[0] + L.n[0] * up, P[1] + L.n[1] * up]; };
-    edgeTex.userData.split(ti >= 0 ? (tt < 0.5 ? ti : ti + 1) : leftEnd);
+    if (rig.skim == null) edgeTex.userData.split(ti >= 0 ? (tt < 0.5 ? ti : ti + 1) : leftEnd);
     for (let k = 0; k < nb; k++) {
       if (k === ti) continue;
       const l = leaves[k], left = k < leftEnd;
