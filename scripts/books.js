@@ -1094,6 +1094,11 @@ async function makeBook(p) {
   }
   return { group: g, dims: { w, h, d } };
 }
+// The pages' paper: "paper", one of these or a colour. Unless it says, a paperback is on the cream paper
+// they're mostly printed on, and a hardback on something a little whiter.
+const PAPERS = { bright: '#f8f8f5', white: '#f3efe5', ivory: '#ebe4d4', cream: '#e5dbc4', newsprint: '#d6cbb3' };
+const paperOf = p => hexRGB(PAPERS[p.paper] ?? (/^#[0-9a-f]{6}$/i.test(p.paper ?? '') ? p.paper : PAPERS[p.format === 'paperback' ? 'cream' : 'ivory']));
+const toned = (rgb, v) => `rgb(${rgb.map(c => Math.min(255, Math.round(c * v))).join(',')})`;
 const flapWidth = f => f ? (typeof f === 'number' ? f : 90) : 0;
 const CARD = 0.4 * MM;                // a paperback's cover
 // A paperback cover's hinge score: PB_SCORE from the spine, a groove SCORE_W either side of its middle,
@@ -1312,9 +1317,9 @@ async function makePaperback(p, add, w, h, d, { flaps = 0, inset = 0 } = {}) {
   const epT = 0, nLeaves = extentOf(p) / 2, lps = sigOf(p) / 2, Ad = Math.min(8 * MM, (x1 - x0) / 3), Lmax = x1 - x0;
   const U = a => a <= Ad ? 0.5 * a / Ad : 0.5 + 0.5 * Math.min(1, (a - Ad) / (Lmax - Ad));
   const endTex = p.binding === 'perfect'
-    ? perfectEndTexture({ tb: tb / MM, nLeaves, lps, Ad: Ad / MM, Lmax: Lmax / MM })
-    : blockEndTexture({ tb: tb / MM, nLeaves, lps, epT, Ad: Ad / MM, Lmax: Lmax / MM, spread: () => 1, endpaper: '#f1ede4' });
-  const foreTex = foreEdgeTexture({ tb: tb / MM, nLeaves, lps, epT, endpaper: '#f1ede4' });
+    ? perfectEndTexture({ tb: tb / MM, nLeaves, lps, Ad: Ad / MM, Lmax: Lmax / MM, stock: paperOf(p) })
+    : blockEndTexture({ tb: tb / MM, nLeaves, lps, epT, Ad: Ad / MM, Lmax: Lmax / MM, spread: () => 1, endpaper: '#f1ede4', stock: paperOf(p) });
+  const foreTex = foreEdgeTexture({ tb: tb / MM, nLeaves, lps, epT, endpaper: toned(paperOf(p), 0.9), stock: paperOf(p) });
   // Pressed flat when the cover went on: the signatures lie close, in less relief than a rounded block's.
   const endMat = new THREE.MeshStandardMaterial({ map: endTex, bumpMap: endTex, bumpScale: 0.45, roughness: 0.9 });
   const foreMat = new THREE.MeshStandardMaterial({ map: foreTex, bumpMap: foreTex, bumpScale: 0.6, roughness: 0.9 });
@@ -1675,7 +1680,7 @@ async function makeCase(p, g, add, w, h, d) {
   const spreadTab = Array.from({ length: 41 }, (_, i) => Math.abs(zAt(0.55, (Ad / MM) * i / 40) - zAt(0.45, (Ad / MM) * i / 40)) / (0.1 * tb));
   const spread = a => { const f = Math.min(40, Math.max(0, a / (Ad / MM) * 40)), i = Math.min(39, Math.floor(f)); return spreadTab[i] + (spreadTab[i + 1] - spreadTab[i]) * (f - i); };
 
-  const endTex = blockEndTexture({ tb: tb / MM, nLeaves, lps, epT: epT / MM, Ad: Ad / MM, Lmax: Lmax / MM, spread, endpaper });
+  const endTex = blockEndTexture({ tb: tb / MM, nLeaves, lps, epT: epT / MM, Ad: Ad / MM, Lmax: Lmax / MM, spread, endpaper, stock: paperOf(p) });
   const endMat = new THREE.MeshStandardMaterial({ map: endTex, bumpMap: endTex, bumpScale: 1.4, roughness: 0.9 });
   for (const sign of [1, -1]) { // head and tail
     const pos = [], nor = [], uv = [], idx = [];
@@ -1686,7 +1691,7 @@ async function makeCase(p, g, add, w, h, d) {
   }
   const leafMat = new THREE.MeshStandardMaterial({ color: endpaper, roughness: 0.9 });
   const kraft = new THREE.MeshStandardMaterial({ color: '#bea47a', roughness: 0.92 }); // spine lining
-  const foreTex = foreEdgeTexture({ tb: tb / MM, nLeaves, lps, epT: epT / MM, endpaper });
+  const foreTex = foreEdgeTexture({ tb: tb / MM, nLeaves, lps, epT: epT / MM, endpaper, stock: paperOf(p) });
   const foreMat = new THREE.MeshStandardMaterial({ map: foreTex, bumpMap: foreTex, bumpScale: 0.6, roughness: 0.9 });
   const zeros = a => a.map(() => 0);
   add(new THREE.Mesh(strip(paths[0], 2 * Ye, zeros(paths[0]), [0, 1]), leafMat));
@@ -2081,7 +2086,7 @@ async function makeOpenBook(p, w, h, d) {
   // Where each row of the block's head and tail sits in its texture: most of the height given to the
   // millimetre or two by the spine, where the folds and the glue are.
   const vRow = sArr.map(s => (s / Wl) ** 0.4);
-  const edgeTex = leafEdgeTexture(leaves, lps, endpaper, { sMm: sArr.map(s => s / MM), vRow, lt: leafT / MM, perfect: p.binding === 'perfect' && !hard });
+  const edgeTex = leafEdgeTexture(leaves, lps, endpaper, { sMm: sArr.map(s => s / MM), vRow, lt: leafT / MM, stock: paperOf(p), perfect: p.binding === 'perfect' && !hard });
   const edgeMat = new THREE.MeshStandardMaterial({ map: edgeTex, bumpMap: edgeTex, bumpScale: 0.6, roughness: 0.9 });
 
   // ----- Layout: where the spine and the boards lie with a share f of the block turned over.
@@ -2295,7 +2300,7 @@ async function makeOpenBook(p, w, h, d) {
   const rightTop = sheet(2, 'right'), leftTop = sheet(2, 'left'), turning = sheet(18, 'turning');
   // The sprung leaves under the top one on each side, drawn as leaves of their own, so the air between
   // them shows. Only their edges and a sliver of their faces are ever seen: plain paper.
-  const leafPaper = side => new THREE.MeshStandardMaterial({ color: '#f4efe4', roughness: 0.9, side });
+  const leafPaper = side => new THREE.MeshStandardMaterial({ color: toned(paperOf(p), 0.99), roughness: 0.9, side });
   // With them, the faces of the block itself: its top leaf, under them, and its bottom one, over the joint.
   const looseLeaves = Array.from({ length: 2 * (LOFT_N + 2) }, (_, i) => {
     const sh = sheet(2, i < LOFT_N + 2 ? 'left' : 'right');
@@ -2488,7 +2493,7 @@ async function makeOpenBook(p, w, h, d) {
   // the middle, the one sheet the two pages are halves of; elsewhere, the left or right page turning
   // under the closed sheets on the other side. Between signatures, the glue between their backs.
   const foldMats = {
-    paper: new THREE.MeshStandardMaterial({ color: '#f7f3ea', roughness: 0.88, side: THREE.DoubleSide }),
+    paper: new THREE.MeshStandardMaterial({ color: toned(paperOf(p), 1), roughness: 0.88, side: THREE.DoubleSide }),
     glue: new THREE.MeshStandardMaterial({ color: '#eeede7', roughness: 0.6, side: THREE.DoubleSide }),
     endpaper: new THREE.MeshStandardMaterial({ color: endpaper, roughness: 0.9, side: THREE.DoubleSide }),
   };
@@ -2782,7 +2787,7 @@ async function makeOpenBook(p, w, h, d) {
 // right). Opened inside a signature, its sheets outside the opening lie open, one half each side,
 // their folds running across the gap under the sheets still closed inside them (the bundle): so from
 // the head you can count how many sheets in the opening is.
-function leafEdgeTexture(leaves, lps, endpaper, { sMm, vRow, lt, perfect = false }) {
+function leafEdgeTexture(leaves, lps, endpaper, { sMm, vRow, lt, stock, perfect = false }) {
   const n = leaves.length, per = Math.max(1, Math.min(8, Math.floor(4096 / n))), CW = n * per, HH = 512, half = lps / 2;
   const c = Object.assign(document.createElement('canvas'), { width: CW, height: HH });
   const x = c.getContext('2d');
@@ -2794,7 +2799,7 @@ function leafEdgeTexture(leaves, lps, endpaper, { sMm, vRow, lt, perfect = false
     const f = Math.max(0, (s - sMm[j]) / (sMm[j + 1] - sMm[j]));
     return HH * (1 - (vRow[j] + (vRow[j + 1] - vRow[j]) * f));
   };
-  const paper = v => `rgb(${Math.round(247 * v)},${Math.round(242 * v)},${Math.round(231 * v)})`;
+  const paper = v => toned(stock, v);
   const sigs = [];
   leaves.forEach((l, k) => { if (!l.ep && l.j % lps === 0) sigs.push(k); });
   // Each signature's look, settled once, so it stays put however the book is opened.
@@ -2905,7 +2910,7 @@ function pageTexture(p, page, Wmm, Hmm, verso, ppmm) {
   const cw = Math.round(Wmm * ppmm), ch = Math.round(Hmm * ppmm);
   const c = Object.assign(document.createElement('canvas'), { width: cw, height: ch });
   const x = c.getContext('2d');
-  x.fillStyle = '#f7f3ea';
+  x.fillStyle = toned(paperOf(p), 1);
   x.fillRect(0, 0, cw, ch);
   if (verso) { x.translate(cw, 0); x.scale(-1, 1); } // the leaf's back: seen through from its front
   if (p.lettering !== false) {
@@ -3237,7 +3242,7 @@ const glueWall = s => 0.36 + 0.11 * Math.sin(5.3 * s + 1.1) + 0.05 * Math.sin(13
 // U runs along the leaves from the spine (its first half is the Ad mm nearest the spine, where the
 // detail is); V across the stack, back (0) to front (1). spread(a): how far rounding and backing
 // have fanned the leaves apart a mm from the spine, which opens gaps between the signatures.
-function blockEndTexture({ tb, nLeaves, lps, epT, Ad, Lmax, spread, endpaper }) {
+function blockEndTexture({ tb, nLeaves, lps, epT, Ad, Lmax, spread, endpaper, stock }) {
   const CW = 1024, CH = 1024, rnd = seeded(97);
   const c = Object.assign(document.createElement('canvas'), { width: CW, height: CH });
   const x = c.getContext('2d');
@@ -3325,7 +3330,7 @@ function blockEndTexture({ tb, nLeaves, lps, epT, Ad, Lmax, spread, endpaper }) 
     for (let j = 0; j < b.n / 2; j++) {
       const v = tone + (rnd() - 0.5) * 0.05, sheet = outline(half - j * lb);
       sheet.closePath();
-      x.fillStyle = b.col ? shade(b.col, 0.97 + (v - 0.93)) : `rgb(${Math.round(247 * v)},${Math.round(242 * v)},${Math.round(231 * v)})`;
+      x.fillStyle = b.col ? shade(b.col, 0.97 + (v - 0.93)) : toned(stock, v);
       x.fill(sheet);
     }
     // The line between one sheet and the next, turning at the fold, and the signature's middle, where
@@ -3350,7 +3355,7 @@ function blockEndTexture({ tb, nLeaves, lps, epT, Ad, Lmax, spread, endpaper }) 
 // folds were ground off, so the leaves run straight to the spine, each loose, and a layer of hot-melt
 // glue (G mm) holds them to the cover, pressed a little way in between them where the grinding roughed
 // their edges. The signatures show only as a faint change of tone from one to the next.
-function perfectEndTexture({ tb, nLeaves, lps, Ad, Lmax }) {
+function perfectEndTexture({ tb, nLeaves, lps, Ad, Lmax, stock }) {
   const CW = 1024, CH = 1024, rnd = seeded(83), G = 0.7;
   const c = Object.assign(document.createElement('canvas'), { width: CW, height: CH });
   const x = c.getContext('2d');
@@ -3361,7 +3366,7 @@ function perfectEndTexture({ tb, nLeaves, lps, Ad, Lmax }) {
   for (let i = 0; i < n; i++) { // back (row CH) to front (row 0)
     if (i % lps === 0) sigTone = 0.93 + (rnd() - 0.5) * 0.025;
     const v = sigTone + (rnd() - 0.5) * 0.05, y0 = CH - (i + 1) * lt * pv;
-    x.fillStyle = `rgb(${Math.round(247 * v)},${Math.round(242 * v)},${Math.round(231 * v)})`;
+    x.fillStyle = toned(stock, v);
     x.fillRect(0, y0, CW, lt * pv + 0.5);
     x.fillStyle = 'rgba(60, 50, 38, 0.12)'; // the line between one leaf and the next
     x.fillRect(0, y0, CW, 1);
@@ -3392,7 +3397,7 @@ function perfectEndTexture({ tb, nLeaves, lps, Ad, Lmax }) {
 
 // The fore-edge, lengths in mm: hundreds of leaves, each a slightly different tone, endpapers
 // outermost. U across the stack, back (0) to front (1).
-function foreEdgeTexture({ tb, nLeaves, lps, epT, endpaper }) {
+function foreEdgeTexture({ tb, nLeaves, lps, epT, endpaper, stock }) {
   const CW = 2048, rnd = seeded(31);
   const c = Object.assign(document.createElement('canvas'), { width: CW, height: 4 });
   const x = c.getContext('2d');
@@ -3402,7 +3407,7 @@ function foreEdgeTexture({ tb, nLeaves, lps, epT, endpaper }) {
   const inner = 2 * tb - 4 * epT, n = Math.max(1, Math.round(nLeaves)), lt = inner / n;
   for (let i = 0; i < n; i++) {
     const z0 = -tb + 2 * epT + i * lt, v = 0.9 + (rnd() - 0.55) * 0.07 - (i % lps === 0 ? 0.03 : 0);
-    x.fillStyle = `rgb(${Math.round(247 * v)},${Math.round(242 * v)},${Math.round(231 * v)})`;
+    x.fillStyle = toned(stock, v);
     x.fillRect(col(z0), 0, col(z0 + lt) - col(z0) + 0.3, 4);
   }
   for (const z of [-tb + epT, tb - epT]) { x.fillStyle = 'rgba(0,0,0,0.25)'; x.fillRect(col(z) - 0.5, 0, 1, 4); }

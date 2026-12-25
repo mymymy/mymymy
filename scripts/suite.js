@@ -51,7 +51,7 @@ let projects = [], state, files = {}; // files: slot → { name, url } for image
 function bookFrom(src) {
   const jk = src.jacket && typeof src.jacket === 'object' ? src.jacket : {};
   const b = {
-    spine: 'round', board: 2500, finish: 'matt', endpaper: DEF.endpaper, headband: DEF.headband, table: 'plain', lettering: true, signature: 16, pages: null, binding: 'sewn', card: 'white', scored: true,
+    spine: 'round', board: 2500, finish: 'matt', endpaper: DEF.endpaper, headband: DEF.headband, table: 'plain', lettering: true, signature: 16, pages: null, paper: '', binding: 'sewn', card: 'white', scored: true,
     ...structuredClone(src),
     effects: [].concat(src.effects ?? []).map(fxIn),
     jacket: !!src.jacket, flaps: !!src.flaps,
@@ -87,6 +87,8 @@ function setBulk() {
   setVal('d', b.size[2]);
   syncPages();
 }
+// The pages' colour: as chosen, or left to the renderer; but art paper is white.
+const paperOf = b => b.paper || (b.vol < 10 ? 'white' : '');
 // The paper type whose volume this is, or "Other" with the volume a bulk typed in gave.
 function syncStock() {
   const b = state.book, sel = field('stock')[0], known = [...sel.options].find(o => o.value !== 'other' && Math.abs(+o.value - b.vol) < 0.05);
@@ -140,6 +142,7 @@ function bookSettings(b) {
   if (!b.lettering) p.lettering = false;
   if (b.signature && b.signature !== 16) p.signature = b.signature;
   if (b.pages) p.pages = b.pages;
+  if (paperOf(b)) p.paper = paperOf(b);
   for (const k of ART) if (url(b[k])) p[k] = url(b[k]);
   const fx = b.effects.map(e => fxOut(e, url)).filter(Boolean);
   if (fx.length) p.effects = fx;
@@ -333,6 +336,7 @@ function syncForm() {
   setVal('signature', String(b.signature ?? 16));
   setVal('pages', b.pages);
   setVal('gsm', b.gsm);
+  setVal('shade', b.paper);
   syncStock();
   syncPages();
   syncCamera();
@@ -476,7 +480,7 @@ function moveBook(by) {
   update(true);
 }
 // Make every other book the same size and make as this one; its words, colours and art stay its own.
-const MAKE = ['format', 'size', 'spine', 'binding', 'board', 'card', 'scored', 'finish', 'signature', 'pages', 'gsm', 'vol', 'jacket', 'flaps', 'flapWidth', 'endpaper', 'headband', 'lettering'];
+const MAKE = ['format', 'size', 'spine', 'binding', 'board', 'card', 'scored', 'finish', 'signature', 'pages', 'gsm', 'vol', 'paper', 'jacket', 'flaps', 'flapWidth', 'endpaper', 'headband', 'lettering'];
 function matchBooks() {
   const b = state.book, fx = b.effects.filter(e => e.on !== 'mask');
   for (const o of state.books) {
@@ -543,6 +547,7 @@ function onInput(e) {
     case 'pages': if (+val >= 8) { b.pages = +val; setBulk(); } break;
     case 'gsm': if (+val > 0) { b.gsm = +val; setBulk(); } break;
     case 'stock': if (val !== 'other') { b.vol = +val; syncStock(); setBulk(); } break;
+    case 'shade': b.paper = val; break;
     case 'signature': b.signature = +val; setBulk(); break;
     case 'hb1': case 'hb2': case 'striped': case 'nohb': {
       const [one, two, striped, none] = ['hb1', 'hb2', 'striped', 'nohb'].map(n => field(n)[0]);
@@ -704,6 +709,7 @@ function bookOut(b, proj) {
   if (b.table === 'paper') o.table = 'paper';
   if (!b.lettering) o.lettering = false;
   if (b.signature && b.signature !== 16) o.signature = b.signature;
+  if (paperOf(b)) o.paper = paperOf(b);
   Object.assign(o, { pages: b.pages, gsm: b.gsm, vol: b.vol });
   return { o, beside: lines };
 }
