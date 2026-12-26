@@ -107,6 +107,7 @@ async function renderStill(s, v) {
     s.onProgress?.(k, s.passes);
     await frame();
   }
+  s.rig?.warm();
   if (s.p.render === 'path') return traceStill(s, v);
   return true;
 }
@@ -363,6 +364,10 @@ async function stage(fig, canvas, p, size = null) {
   if (books) placeSet(s);
   face(s);
   aimLights(s);
+  if (rig) {
+    await rig.ready(); // a book opens on finished pages
+    rig.onArt = () => { if (!s.raf && !s.drag) enqueue(s); };
+  }
   return s;
 }
 
@@ -642,6 +647,17 @@ export function grabLeaf(fig, clientX, clientY) {
   s.drag = { base: at, dir, xR: toScreen(s.rig.foreEdge(1, y)), xL: toScreen(s.rig.foreEdge(-1, y)) };
   if (dir < 0 && at === 1 && !onSet(s.p)) s.drag.xL = toScreen(s.rig.openBox.min.clone().setY(y).setZ(-s.dims.d / 2));
   return { dir };
+}
+
+// Which page of fig's open book is under a point on screen: 'left', 'right' or null.
+export function sideOn(fig, clientX, clientY) {
+  const s = stageOf(fig);
+  if (!s) return null;
+  const r = s.canvas.getBoundingClientRect();
+  s.camera.updateMatrixWorld();
+  ray.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, 1 - (clientY - r.top) / r.height * 2), s.camera);
+  const role = ray.intersectObject(s.group, true).find(h => h.object.visible && h.object.userData.role)?.object.userData.role;
+  return role === 'left' || role === 'right' ? role : null;
 }
 
 export function dragLeaf(fig, clientX) {
@@ -2062,8 +2078,11 @@ async function makeOpenBook(p, w, h, d) {
   // ----- Materials.
   const epMat = side => new THREE.MeshStandardMaterial({ color: endpaper, roughness: 0.9, side });
   const pageCache = new Map();
-  const ppmm = Math.min(7, Math.max(3.5, (p._ppmm || 4) * 1.2)); // px per mm of a page
-  const PAGES_KEPT = 24; // faces drawn and kept: enough to turn back and forth without drawing them again
+  // px per mm of a page: a real layout is worth drawing finer than placeholder text.
+  const ppmm = Math.min(p.layouts?.length && !SMALL ? 12 : 7, Math.max(3.5, (p._ppmm || 4) * 1.2));
+  const wait = one => { waiting.add(one); one.then(changed => { waiting.delete(one); if (changed) { paintFold(); rig.onArt?.(); } }); };
+  const waiting = new Set(); // layouts still to come in
+  const PAGES_KEPT = ppmm > 7 ? 10 : 24; // faces drawn and kept: enough to turn back and forth without drawing them again
   const pageMat = (k, back) => {
     // Riffling (rig.skim: where to), the leaves flying past aren't each drawn: they all show the pages
     // it will open at.
@@ -2077,7 +2096,7 @@ async function makeOpenBook(p, w, h, d) {
       }
       const side = back ? THREE.BackSide : THREE.FrontSide;
       pageCache.set(key, l.ep ? epMat(side)
-        : new THREE.MeshStandardMaterial({ map: pageTexture(p, 2 * l.j + (back ? 2 : 1), Wl / MM, 2 * Ye / MM, back, ppmm), roughness: 0.88, side }));
+        : new THREE.MeshStandardMaterial({ map: pageTexture(p, 2 * l.j + (back ? 2 : 1), Wl / MM, 2 * Ye / MM, back, ppmm, wait), roughness: 0.88, side }));
     }
     return pageCache.get(key);
   };
@@ -2193,6 +2212,50 @@ async function makeOpenBook(p, w, h, d) {
   // Keep a leaf clear of the one beneath it (both as rest writes them, on the board of frame F): wherever
   // it dips into it, it's raised, square to the board, to lie just on top.
   const ux = new Float64Array(M), uz = new Float64Array(M), boardLine = new Float64Array(M * 2);
+  // The page on top of a stack: by the spine, the leaves under it can still bulge past it, between its
+  // points or back over its root, and show as slivers of blank paper. If any do, it's drawn taut round
+  // them all: the outside of the lot, from its root to where it's well clear.
+  const NEAR = 12; // the points of a leaf by the spine, the first couple of centimetres
+  const overAll = (top, step, end, F) => {
+    const leaf = curves[top], off = 0.08 * leafT;
+    const at = (c, q, d = 0) => { const x = c[q * 2] - F.O[0], z = c[q * 2 + 1] - F.O[1]; return [x * F.ex[0] + z * F.ex[1] - d, x * F.ez[0] + z * F.ez[1] + d]; };
+    const start = at(leaf, 0), goal = at(leaf, NEAR), all = [];
+    for (let q = 1; q <= NEAR; q++) all.push(at(leaf, q));
+    for (let k = top + step, i = 0; k !== end && i < 24; k += step, i++) for (let q = 0; q <= NEAR; q++) {
+      const v = at(curves[k], q, off);
+      if (v[0] < goal[0]) { v.under = true; all.push(v); }
+    }
+    // Round the outside, from one point to the next with nothing beyond the line between.
+    const round = [start];
+    while (round.length < 60) {
+      const a = round.at(-1);
+      let to = null, far = 0;
+      for (const v of all) {
+        const dx = v[0] - a[0], dz = v[1] - a[1], q = dx * dx + dz * dz;
+        if (q < 1e-12) continue;
+        const beyond = to ? (to[0] - a[0]) * dz - (to[1] - a[1]) * dx : 1;
+        if (beyond > 1e-12 || (beyond > -1e-12 && q > far)) { to = v; far = q; }
+      }
+      if (!to) return;
+      round.push(to);
+      if (Math.hypot(to[0] - goal[0], to[1] - goal[1]) < 1e-9) break;
+    }
+    if (round.length >= 60 || !round.some(v => v.under)) return;
+    // As many points as the leaf has there: leave out the flattest, or halve the longest gaps.
+    while (round.length > NEAR + 1) {
+      let at = 1, least = Infinity;
+      for (let i = 1; i < round.length - 1; i++) {
+        const [a, b, c] = [round[i - 1], round[i], round[i + 1]], area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+        if (area < least) { least = area; at = i; }
+      }
+      round.splice(at, 1);
+    }
+    while (round.length < NEAR + 1) {
+      const gaps = round.slice(1).map((v, i) => Math.hypot(v[0] - round[i][0], v[1] - round[i][1])), i = gaps.indexOf(Math.max(...gaps));
+      round.splice(i + 1, 0, [(round[i][0] + round[i + 1][0]) / 2, (round[i][1] + round[i + 1][1]) / 2]);
+    }
+    for (let j = 1; j < NEAR; j++) for (const n of [0, 1]) leaf[j * 2 + n] = F.O[n] + round[j][0] * F.ex[n] + round[j][1] * F.ez[n];
+  };
   const clear = (leaf, under, F) => {
     for (let j = 0; j < M; j++) {
       const x = under[j * 2] - F.O[0], z = under[j * 2 + 1] - F.O[1];
@@ -2497,6 +2560,20 @@ async function makeOpenBook(p, w, h, d) {
     glue: new THREE.MeshStandardMaterial({ color: '#eeede7', roughness: 0.6, side: THREE.DoubleSide }),
     endpaper: new THREE.MeshStandardMaterial({ color: endpaper, roughness: 0.9, side: THREE.DoubleSide }),
   };
+  // With layouts on the pages, what's printed on them carries on round the fold: it's coloured with the
+  // inner edge of each (column 0 of either page's picture is at the spine).
+  if (p.layouts?.length) {
+    const c = Object.assign(document.createElement('canvas'), { width: 2, height: 512 });
+    foldMats.printed = new THREE.MeshStandardMaterial({ map: canvasTex(c), roughness: 0.88, side: THREE.DoubleSide });
+  }
+  let foldOf = null; // the leaves it's between
+  const paintFold = () => {
+    if (!foldOf || fold?.material !== foldMats.printed) return;
+    const tex = foldMats.printed.map, x = tex.image.getContext('2d');
+    [pageMat(foldOf[0], true), pageMat(foldOf[1], false)].forEach((m, i) => { const img = m.map?.image; if (img) x.drawImage(img, 1, 0, 2, img.height, i, 0, 1, 512); });
+    tex.needsUpdate = true;
+  };
+  const laid = (k, back) => leaves[k].j != null && layoutOn(p, 2 * leaves[k].j + (back ? 2 : 1));
   let fold = null;
   const buildFold = (kL, kR) => {
     const cL = curves[kL], cR = curves[kR];
@@ -2508,9 +2585,12 @@ async function makeOpenBook(p, w, h, d) {
     const geo = strip(pts, 2 * Ye, pts.map((_, i) => i / (pts.length - 1)), [L0.n[0], L0.n[1]]);
     const a = leaves[kL], b = leaves[kR];
     const mat = a.ep || b.ep ? foldMats.endpaper
+      : foldMats.printed && rig.skim == null && (laid(kL, true) || laid(kR, false)) ? foldMats.printed
       : p.binding !== 'perfect' || hard ? (b.j % lps === 0 ? foldMats.glue : foldMats.paper) : foldMats.glue;
     if (fold) { fold.geometry.dispose(); fold.geometry = geo; fold.material = mat; fold.visible = true; }
     else fold = add(new THREE.Mesh(geo, mat));
+    foldOf = [kL, kR];
+    paintFold();
   };
   let L0 = null; // the layout the fold was last built in
   let threads = [];
@@ -2653,6 +2733,8 @@ async function makeOpenBook(p, w, h, d) {
     if (firstRight < nb) clear(curves[nb - 1], board(FB, L.S(1)), FB);
     for (let k = 1; k < leftEnd; k++) clear(curves[k], curves[k - 1], FF);
     for (let k = nb - 2; k >= firstRight; k--) clear(curves[k], curves[k + 1], FB);
+    if (leftEnd > 1) overAll(leftEnd - 1, -1, -1, FF);
+    if (firstRight < nb - 1) overAll(firstRight, 1, nb, FB);
 
     // The block's faces.
     const pos = blockPos;
@@ -2770,6 +2852,16 @@ async function makeOpenBook(p, w, h, d) {
   rig.foreEdge = (side, y) => {
     const c = curves[side > 0 ? (rightTop.k >= 0 ? rightTop.k : nb - 1) : (leftTop.k >= 0 ? leftTop.k : 0)];
     return new THREE.Vector3(c[(M - 1) * 2], y, c[(M - 1) * 2 + 1]);
+  };
+  // Once every layout on show is in.
+  rig.ready = async () => { while (waiting.size) await Promise.all(waiting); };
+  // Have the pages either side to hand, for turning to.
+  rig.warm = () => {
+    const at = Math.round(rig.at);
+    for (const n of [at - 1, at + 1]) for (const page of Object.values(spreadOf(p, n)).slice(0, 2)) {
+      const l = /^\d+$/.test(page ?? '') && layoutOn(p, +page);
+      if (l) pictureOf(l.src, wantOf(p, l, Math.round(2 * Ye / MM * ppmm))).catch(() => {});
+    }
   };
   rig.dispose = () => { for (const m of pageCache.values()) { m.map?.dispose(); m.dispose(); } };
   rig.set(Math.max(0, Math.min(units, p.open ?? 1)), { force: true });
@@ -2903,17 +2995,75 @@ function leafEdgeTexture(leaves, lps, endpaper, { sMm, vRow, lt, stock, perfect 
   return tex;
 }
 
-// A page: paper, and (with placeholder lettering) a text block of type and a folio, the half-title and
+// ---------- Page layouts ----------
+// p.layouts: the book's real pages, a list of { page, src }, or with spread: true, { page, src } for a
+// picture of the left-hand page `page` and the one facing it. Pages with none get placeholder text, unless
+// "filler" is false.
+// Where a layout's picture comes from: an image at src, unless something else provides it (the suite does,
+// from a PDF). Given how big it's wanted: w × h mm, px pixels high.
+let pageSource = null;
+export function providePages(fn) { pageSource = fn; }
+const pictures = new Map(); // the last few images, so turning back to a page is quick
+function pictureOf(src, want) {
+  const own = pageSource?.(src, want);
+  if (own) return own;
+  if (!pictures.has(src)) {
+    const img = loadImage(src);
+    pictures.set(src, img);
+    img.catch(() => pictures.delete(src));
+    if (pictures.size > 16) pictures.delete(pictures.keys().next().value);
+  }
+  return pictures.get(src);
+}
+// The layout on a page: { src, spread, half }, half: 0 the left of a spread, 1 the right.
+function layoutOn(p, page) {
+  let on = null;
+  for (const l of p.layouts ?? []) {
+    if (l.page === page) on = { ...l, half: 0 };
+    else if (l.spread && l.page === page - 1) on = { ...l, half: 1 };
+  }
+  return on;
+}
+const wantOf = (p, l, px) => ({ w: p.size[0] * (l.spread ? 2 : 1), h: p.size[1], px });
+// Draw a layout over a page cw × ch px of canvas x, cropped to its shape; how: as ink on the paper, or as it is.
+function drawLayout(x, img, l, cw, ch, how) {
+  const k = Math.min(img.width / (cw * (l.spread ? 2 : 1)), img.height / ch), sw = cw * k, sh = ch * k;
+  x.globalCompositeOperation = how;
+  x.imageSmoothingQuality = 'high';
+  x.drawImage(img, l.spread ? img.width / 2 - (l.half ? 0 : sw) : (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 0, 0, cw, ch);
+  x.globalCompositeOperation = 'source-over';
+}
+// A page's layout on its own, trimmed, px pixels high: a canvas, or null if it has none.
+export async function pagePicture(p, page, px) {
+  const l = layoutOn(p, page);
+  if (!l) return null;
+  const c = Object.assign(document.createElement('canvas'), { width: Math.round(px * p.size[0] / p.size[1]), height: px });
+  drawLayout(c.getContext('2d'), await pictureOf(l.src, wantOf(p, l, px)), l, c.width, c.height, 'source-over');
+  return c;
+}
+
+// A page: its layout, printed on the paper. It's drawn on plain paper at once, and the layout as soon as
+// it's in: wait(promise) hears of that, with true if it changed anything. Or, with none, stand-ins: paper, and (with placeholder lettering) a text block of type and a folio, the half-title and
 // title on their pages. W, Hh in mm. A verso is drawn mirrored, as the leaf's back shows it.
 const WORDS = 'the of and to in a is that for it as was with be by on not he this are or his from at which but have an they you were her she there would their we him been has when who will more no if out so said what up its about than into them can only other new some could time these two may then do first any my now such like our over man me even most made after also did many before must through back years where much your way well down should because each just those people how too little state good very make world still own see men work long get here between both life being under never day same another know while last might us great old year off come since against go came right used take three'.split(' ');
-function pageTexture(p, page, Wmm, Hmm, verso, ppmm) {
+function pageTexture(p, page, Wmm, Hmm, verso, ppmm, wait) {
   const cw = Math.round(Wmm * ppmm), ch = Math.round(Hmm * ppmm);
   const c = Object.assign(document.createElement('canvas'), { width: cw, height: ch });
   const x = c.getContext('2d');
   x.fillStyle = toned(paperOf(p), 1);
   x.fillRect(0, 0, cw, ch);
   if (verso) { x.translate(cw, 0); x.scale(-1, 1); } // the leaf's back: seen through from its front
-  if (p.lettering !== false) {
+  const layout = layoutOn(p, page);
+  if (layout) {
+    const tex = canvasTex(c);
+    wait(pictureOf(layout.src, wantOf(p, layout, ch)).then(img => {
+      drawLayout(x, img, layout, cw, ch, 'multiply');
+      tex.needsUpdate = true;
+      return true;
+    }).catch(err => { console.warn(`Page ${page}’s layout couldn’t be drawn:`, err); return false; }));
+    return tex;
+  }
+  if (p.lettering !== false && p.filler !== false) {
     const k = ppmm, rnd = seeded(1000 + page * 7919);
     // The page as a reader holds it: the spine is on the left of a recto, the right of a verso.
     const inner = Wmm * 0.12, outer = Wmm * 0.17, top = Hmm * 0.09, foot = Hmm * 0.14;

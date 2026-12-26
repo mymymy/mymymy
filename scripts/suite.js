@@ -4,7 +4,8 @@
 // The state is kept in this browser (localStorage), with any images dropped in (IndexedDB), so a reload
 // carries on where you were. Changes to the book rebuild it; changes to the camera, the book's turn on
 // the table and the table's colour only redraw it, so they follow the mouse.
-import { supported, drawBook, adjustBook, pointOn, bookOn, stillOf, extentOf, spreadOf, turnTo, openState, grabLeaf, dragLeaf, dropLeaf } from '/scripts/books.js';
+import { supported, drawBook, adjustBook, pointOn, bookOn, stillOf, extentOf, spreadOf, turnTo, openState, grabLeaf, dragLeaf, dropLeaf, sideOn, providePages, pagePicture } from '/scripts/books.js';
+import { shapeOf, pageOf, trimmed } from '/scripts/interior.js';
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
@@ -51,9 +52,10 @@ let projects = [], state, files = {}; // files: slot → { name, url } for image
 function bookFrom(src) {
   const jk = src.jacket && typeof src.jacket === 'object' ? src.jacket : {};
   const b = {
-    spine: 'round', board: 2500, finish: 'matt', endpaper: DEF.endpaper, headband: DEF.headband, table: 'plain', lettering: true, signature: 16, pages: null, paper: '', binding: 'sewn', card: 'white', scored: true,
+    spine: 'round', board: 2500, finish: 'matt', endpaper: DEF.endpaper, headband: DEF.headband, table: 'plain', lettering: true, signature: 16, pages: null, paper: '', binding: 'sewn', card: 'white', scored: true, filler: true,
     ...structuredClone(src),
     effects: [].concat(src.effects ?? []).map(fxIn),
+    layouts: [].concat(src.layouts ?? []).map(l => ({ ...l })),
     jacket: !!src.jacket, flaps: !!src.flaps,
     flapWidth: jk.flaps ?? (typeof src.flaps === 'number' ? src.flaps : src.flapWidth ?? 90),
     under: jk.case ?? src.under ?? src.cover,
@@ -146,8 +148,32 @@ function bookSettings(b) {
   for (const k of ART) if (url(b[k])) p[k] = url(b[k]);
   const fx = b.effects.map(e => fxOut(e, url)).filter(Boolean);
   if (fx.length) p.effects = fx;
+  const pages = layoutsOf(b);
+  if (pages.length) p.layouts = pages;
+  if (!b.filler) p.filler = false;
   return p;
 }
+// Where a book's real pages fall: { page, src, spread } for each. The PDF's follow on from its first, each
+// a page or (twice as wide) a spread, which starts on a left-hand page; images laid on a page go over it.
+function layoutsOf(b) {
+  const out = [], it = b.interior, file = files[it?.src.slice(5)], most = 2 * leavesOf(b);
+  if (file && it.shape) {
+    let page = it.first;
+    for (let i = 1; i <= it.shape.n && page <= most; i++) {
+      const spread = isSpread(b, i === 1 ? it.shape.first : i === it.shape.n ? it.shape.last : it.shape.mid);
+      if (spread && page % 2) page++;
+      out.push({ page, src: `pdf:${it.src.slice(5)}#${i}`, ...(spread && { spread }) });
+      page += spread ? 2 : 1;
+    }
+  }
+  for (const { page, src, spread } of b.layouts) if (url(src)) out.push({ page, src: url(src), ...(spread && { spread }) });
+  return out;
+}
+const isSpread = (b, [w, h]) => w / h > 1.5 * b.size[0] / b.size[1];
+providePages((src, want) => {
+  const [, key, i] = /^pdf:(.+)#(\d+)$/.exec(src) ?? [];
+  return key ? files[key] ? pageOf(key, files[key].blob, +i, want) : Promise.reject(new Error('the PDF is gone')) : null;
+});
 // A book's settings but for what it's set down on, which a set of books shares.
 const inSet = ({ tint, table, ...p }) => p;
 // How a set is laid out, as the renderer takes it.
@@ -222,7 +248,7 @@ const store = { put: (k, v) => idb('readwrite', s => s.put(v, k)), get: k => idb
 // Which images the books use. Each is kept under a key of its own, so that books can share one.
 function slotsInUse() {
   const used = new Set();
-  for (const b of state.books) for (const src of [...ART.map(k => b[k]), ...b.effects.map(e => e.src)]) if (src?.startsWith('file:')) used.add(src.slice(5));
+  for (const b of state.books) for (const src of [...ART.map(k => b[k]), ...b.effects.map(e => e.src), ...b.layouts.map(l => l.src), b.interior?.src]) if (src?.startsWith('file:')) used.add(src.slice(5));
   return used;
 }
 function forgetUnused() {
@@ -230,12 +256,17 @@ function forgetUnused() {
   for (const k of Object.keys(files)) if (!used.has(k)) { URL.revokeObjectURL(files[k].url); delete files[k]; store.del(k).catch(() => {}); }
 }
 
+// Keep a file dropped in, under a new key.
+function keep(name, file) {
+  const key = `${name}-${Math.random().toString(36).slice(2, 9)}`;
+  files[key] = { name: file.name, url: URL.createObjectURL(file), blob: file };
+  store.put(key, { name: file.name, blob: file }).catch(() => status(`${file.name} won’t be kept after a reload: the browser’s storage is full or off.`));
+  return `file:${key}`;
+}
 async function setFile(slot, file) {
   if (!file?.type.startsWith('image/')) return status('That isn’t an image.');
-  const key = `${slot}-${Math.random().toString(36).slice(2, 9)}`;
-  files[key] = { name: file.name, url: URL.createObjectURL(file) };
-  store.put(key, { name: file.name, blob: file }).catch(() => status('This image won’t be kept after a reload: the browser’s storage is full or off.'));
-  if (slot.startsWith('mask-')) { const e = fxById(slot.slice(5)); if (e) e.src = `file:${key}`; } else state.book[slot] = `file:${key}`;
+  const src = keep(slot, file);
+  if (slot.startsWith('mask-')) { const e = fxById(slot.slice(5)); if (e) e.src = src; } else state.book[slot] = src;
   forgetUnused();
   syncSlots();
   update(true);
@@ -526,7 +557,7 @@ let startedSet = false; // say so, once they're drawn
 
 function onInput(e) {
   const el = e.target;
-  if (el.type === 'file' || el.closest('#fx-tpl')) return;
+  if (el.type === 'file' || el.dataset.layout || el.closest('#fx-tpl')) return;
   if (el.closest('.fx')) return onFx(el);
   if (el.name === 'title' || el.name === 'cover') queueMicrotask(syncBooks); // once it's changed
   const b = state.book, v = state.view, val = el.type === 'checkbox' ? el.checked : el.value;
@@ -535,6 +566,8 @@ function onInput(e) {
     case 'title': case 'publisher': case 'cover': case 'ink': case 'endpaper': case 'spine': case 'binding': case 'card': case 'finish': b[el.name] = val; break;
     case 'scored': b.scored = val === 'on'; break;
     case 'lettering': b.lettering = val; break;
+    case 'filler': b.filler = !val; break;
+    case 'first': if (b.interior && +val >= 1) b.interior.first = Math.round(+val); break;
     case 'format': b.format = val; root.dataset.format = val; renderEffects(); break; // renderEffects also relabels the slots
     case 'jacket': case 'flaps': b[el.name] = val === 'on'; root.dataset[el.name] = val; renderEffects(); break;
     case 'flapWidth': if (+val >= 20) b.flapWidth = +val; break;
@@ -667,6 +700,113 @@ function syncSlots() {
   }
   syncFxNotes();
   $('#files-note').hidden = !slotsInUse().size;
+  syncLayouts();
+}
+
+// ---------- Page layouts ----------
+// Files dropped in: a PDF is the interior, from its first page on; images are pages or spreads, laid on
+// the page they were dropped on, or the one their name ends with the number of, or else one after another.
+const pagesIn = b => 2 * leavesOf(b);
+async function addLayouts(list, onPage = null) {
+  const b = state.book, all = [...list], pdf = all.find(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)), images = all.filter(f => f.type.startsWith('image/'));
+  let show = null;
+  if (!pdf && !images.length) return status('Page layouts can be a PDF, or images.');
+  if (pdf) {
+    status(`Reading ${pdf.name}…`);
+    try {
+      const shape = await shapeOf(pdf);
+      b.interior = { src: keep('interior', pdf), first: 1, shape };
+      show = shape.n > 3 ? 2 : 1;
+    } catch (err) {
+      console.error(err);
+      return status(err?.name === 'PasswordException' ? 'That PDF is locked with a password.' : `That PDF couldn’t be read: ${err?.message ?? err}`);
+    }
+  }
+  let next = onPage ?? null;
+  for (const f of images.sort((x, y) => x.name.localeCompare(y.name, 'en', { numeric: true }))) {
+    const size = await createImageBitmap(f).then(m => { const s = [m.width, m.height]; m.close(); return s; }).catch(() => null);
+    if (!size) { status(`${f.name} couldn’t be read.`); continue; }
+    const spread = isSpread(b, size), named = +(/(\d+)\D*$/.exec(f.name)?.[1] ?? 0);
+    let page = next ?? (named >= 1 && named <= pagesIn(b) ? named : Math.max(0, ...b.layouts.map(l => l.page + (l.spread ? 1 : 0))) + 1);
+    if (spread) page = Math.max(2, page - page % 2);
+    page = clamp(page, 1, pagesIn(b));
+    b.layouts = b.layouts.filter(l => l.page !== page);
+    b.layouts.push({ page, src: keep('page', f), ...(spread && { spread }) });
+    show ??= page;
+    next = next == null ? null : page + (spread ? 2 : 1);
+  }
+  b.layouts.sort((x, y) => x.page - y.page);
+  forgetUnused();
+  if (b !== state.book) return;
+  syncLayouts();
+  update(true);
+  if (show != null && !isSet()) goToPage(String(show));
+}
+function syncLayouts() {
+  const b = state.book, it = b.interior, file = files[it?.src.slice(5)];
+  $('#interior').hidden = !file;
+  if (file) {
+    const { n, first, mid } = it.shape, wide = isSpread(b, mid), [w, h] = b.size, one = wide ? [mid[0] / 2, mid[1]] : mid;
+    const count = layoutsOf({ ...b, layouts: [], pages: 4000 }).reduce((t, l) => Math.max(t, l.page + (l.spread ? 1 : 0)), 0);
+    $('#interior-name').textContent = file.name;
+    $('#interior-about').textContent = `${n} ${wide ? 'spreads' : 'pages'}, ${mid.map(x => Math.round(x)).join(' × ')} mm`;
+    setVal('first', it.first);
+    // Offer to make the book as the PDF is, if it's another extent, or a trim the bleed doesn't account for.
+    const [tw, th] = trimmed(mid[0], mid[1], w * (wide ? 2 : 1), h), same = Math.abs(tw / (wide ? 2 : 1) - w) < 1 && Math.abs(th - h) < 1;
+    const fit = $('#interior-fit'), want = Math.ceil(count / (b.signature ?? 16)) * (b.signature ?? 16);
+    fit.hidden = same && want === pagesIn(b);
+    fit.textContent = `Make the book ${[...(same ? [] : [one.map(Math.round).join(' × ') + ' mm']), ...(want === pagesIn(b) ? [] : [`${want} pages`])].join(', ')}, as the PDF is`;
+    Object.assign(fit.dataset, { w: same ? w : Math.round(one[0]), h: same ? h : Math.round(one[1]), pages: want });
+  }
+  $('#layouts').replaceChildren(...b.layouts.map((l, i) => {
+    const li = document.createElement('li'), th = Object.assign(document.createElement('span'), { className: 'layout-thumb' }), name = l.src.startsWith('file:') ? files[l.src.slice(5)]?.name ?? '' : decodeURIComponent(l.src.split('/').pop());
+    th.style.backgroundImage = `url("${url(l.src)}")`;
+    if (l.spread) th.classList.add('wide');
+    const n = Object.assign(document.createElement('input'), { type: 'text', inputMode: 'numeric', value: l.spread ? `${l.page}–${l.page + 1}` : l.page });
+    n.dataset.layout = i;
+    n.setAttribute('aria-label', `Page ${name} is on`);
+    const x = Object.assign(document.createElement('button'), { type: 'button', className: 'link', textContent: 'Remove' });
+    x.dataset.unlay = i;
+    li.append(th, Object.assign(document.createElement('span'), { className: 'layout-name', textContent: name, title: name }), n, x);
+    return li;
+  }));
+  const some = !!file || b.layouts.length > 0;
+  $('#filler-row').hidden = !some;
+  $('#pages-save').hidden = !some;
+  setVal('filler', !b.filler);
+  $('#files-note').hidden = !slotsInUse().size;
+}
+// An image moved to another page.
+function moveLayout(i, text) {
+  const b = state.book, l = b.layouts[i], n = +(/\d+/.exec(text)?.[0] ?? 0);
+  if (l && n) {
+    let page = clamp(n, 1, pagesIn(b));
+    if (l.spread) page = Math.max(2, page - page % 2);
+    l.page = page;
+    b.layouts.sort((x, y) => x.page - y.page);
+    update(true);
+    if (!isSet() && canDraw) goToPage(String(page));
+  }
+  syncLayouts();
+}
+// Save the two pages open as images, trimmed, named as the settings to copy expect to find them.
+const pageFile = page => `page-${String(page).padStart(3, '0')}.jpg`;
+const openPages = () => { const { left, right } = spreadOf(bookSettings(state.book), state.view.open); return [left, right].filter(x => /^\d+$/.test(x ?? '')).map(Number); };
+async function savePages(btn) {
+  btn.disabled = true;
+  try {
+    let saved = 0;
+    for (const page of openPages()) {
+      const c = await pagePicture(bookSettings(state.book), page, 2000);
+      if (!c) continue;
+      const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.9)), link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: pageFile(page) });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      saved++;
+    }
+    status(saved ? `Saved ${saved === 1 ? 'the page' : 'both pages'}.` : 'Open the book at a page with a layout first.');
+  } catch (err) { console.error(err); status(`The pages couldn’t be saved: ${err.message}`); }
+  btn.disabled = false;
 }
 
 // ---------- Settings to copy ----------
@@ -708,6 +848,8 @@ function bookOut(b, proj) {
   for (const k of ART) if (b[k]) o[k] = sitePath(b[k]);
   if (b.table === 'paper') o.table = 'paper';
   if (!b.lettering) o.lettering = false;
+  if (b.layouts.length) o.layouts = b.layouts.map(l => ({ ...l, src: sitePath(l.src) }));
+  if (!b.filler) o.filler = false;
   if (b.signature && b.signature !== 16) o.signature = b.signature;
   if (paperOf(b)) o.paper = paperOf(b);
   Object.assign(o, { pages: b.pages, gsm: b.gsm, vol: b.vol });
@@ -737,7 +879,12 @@ function imageSnippet() {
   if (v.pose === 'float') o.float = v.float;
   if (isSet()) Object.assign(o, { arrange: arrangement(), books: state.books.map(setOut), ...(state.book.tint !== project(state.from)?.tint && { tint: state.book.tint }), ...(state.book.table === 'paper' && { table: 'paper' }) });
   if (v.turn) o.angle = +(v.turn * Math.PI / 180).toFixed(4);
-  if (v.open && !isSet()) o.open = v.open;
+  if (v.open && !isSet()) {
+    o.open = v.open;
+    // Pages from a PDF go on the site as pictures: the two that show (see savePages).
+    const all = layoutsOf(state.book), on = openPages().filter(n => all.some(l => l.src.startsWith('pdf:') && (l.page === n || l.spread && l.page + 1 === n)) && !state.book.layouts.some(l => l.page === n || l.spread && l.page + 1 === n));
+    if (on.length) o.layouts = [...on.map(page => ({ page, src: `/images/${state.from || 'new-book'}/${pageFile(page)}` })), ...state.book.layouts.map(l => ({ ...l, src: sitePath(l.src) }))];
+  }
   return inline({ kind: 'cover', ratio: v.frame, alt: v.mode !== 'close' && POSES[v.pose].set || ALT[v.mode], ...(Object.keys(o).length ? { book: o } : {}) });
 }
 
@@ -1009,8 +1156,15 @@ document.addEventListener('dragleave', e => { if (!e.relatedTarget) for (const e
 document.addEventListener('drop', e => {
   e.preventDefault();
   for (const el of $$('.drop-over')) el.classList.remove('drop-over');
-  const file = e.dataTransfer?.files[0], slot = e.target.closest?.('.slot');
+  const all = [...e.dataTransfer?.files ?? []], file = all[0], slot = e.target.closest?.('.slot');
   if (!file) return;
+  // Pages: anything on their own box, a PDF anywhere, or images on the open book, on the page they land on.
+  const onBook = e.target.closest?.('.stage') && state.view.open > 0 && !isSet();
+  if (slot?.id === 'layout-drop' || onBook || all.some(f => f.type === 'application/pdf')) {
+    const side = onBook && sideOn(stageEl, e.clientX, e.clientY), at = side && spreadOf(bookSettings(state.book), state.view.open)[side];
+    addLayouts(all, /^\d+$/.test(at || '') ? +at : null);
+    return;
+  }
   if (slot) setFile(slot.dataset.slot, file);
   else if (e.target.closest?.('.stage')) {
     const i = isSet() ? bookOn(stageEl, e.clientX, e.clientY) : null;
@@ -1055,17 +1209,25 @@ async function start() {
     for (const k of await store.keys()) {
       if (!used.has(k)) { store.del(k).catch(() => {}); continue; }
       const rec = await store.get(k);
-      if (rec?.blob) files[k] = { name: rec.name, url: URL.createObjectURL(rec.blob) };
+      if (rec?.blob) files[k] = { name: rec.name, url: URL.createObjectURL(rec.blob), blob: rec.blob };
     }
   } catch { /* no storage: images last until the page is closed */ }
   const gone = src => src?.startsWith('file:') && !files[src.slice(5)];
   for (const b of state.books) {
     for (const k of ART) if (gone(b[k])) delete b[k];
     for (const e of b.effects) if (gone(e.src)) delete e.src;
+    b.layouts = b.layouts.filter(l => !gone(l.src));
+    if (gone(b.interior?.src)) delete b.interior;
   }
 
   root.addEventListener('input', onInput);
-  root.addEventListener('change', e => { if (e.target.type === 'file' && e.target.files[0]) { setFile(e.target.closest('.slot').dataset.slot, e.target.files[0]); e.target.value = ''; } });
+  root.addEventListener('change', e => {
+    const el = e.target;
+    if (el.dataset.layout) return moveLayout(+el.dataset.layout, el.value);
+    if (el.id === 'layout-files' && el.files.length) { addLayouts([...el.files]); el.value = ''; return; }
+    if (el.name === 'first') syncLayouts();
+  });
+  root.addEventListener('change', e => { if (e.target.id !== 'layout-files' && e.target.type === 'file' && e.target.files[0]) { setFile(e.target.closest('.slot').dataset.slot, e.target.files[0]); e.target.value = ''; } });
   pageEl.addEventListener('focus', () => pageEl.select());
   pageEl.addEventListener('keydown', e => {
     if (e.key === 'Enter') pageEl.blur(); // which goes there, if it was changed
@@ -1081,6 +1243,16 @@ async function start() {
     else if (t.dataset.copy) copy(t.dataset.copy, t);
     else if (t.id === 'reset') chooseBook(state.from);
     else if (t.id === 'reset-camera') { Object.assign(state.view, { elevation: POSES[state.view.pose].elevation, azimuth: POSES[state.view.pose].azimuth, turn: 0, fill: { ...DEF.fill }, span: DEF.span }); syncCamera(); update(); }
+    else if (t.dataset.unlay) { state.book.layouts.splice(+t.dataset.unlay, 1); forgetUnused(); syncLayouts(); update(true); }
+    else if (t.id === 'interior-remove') { delete state.book.interior; forgetUnused(); syncLayouts(); update(true); }
+    else if (t.id === 'interior-fit') {
+      const b = state.book, { w, h, pages } = t.dataset;
+      Object.assign(b, { size: [+w, +h, b.size[2]], pages: +pages });
+      setBulk();
+      syncForm();
+      update(true);
+    }
+    else if (t.id === 'pages-save') savePages(t);
     else if (t.dataset.pick) pickBook(+t.dataset.pick);
     else if (t.id === 'book-add') addBook();
     else if (t.id === 'book-remove') removeBook();

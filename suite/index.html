@@ -116,6 +116,21 @@
 		</section>
 
 		<section>
+			<h2>Page layouts</h2>
+			<div class="slot slot--wide" id="layout-drop"><label class="slot-drop"><input type="file" id="layout-files" accept="application/pdf,image/*" multiple><span class="slot-thumb slot-thumb--add">Add a PDF or images</span></label></div>
+			<div class="interior" id="interior" hidden>
+				<div class="out-head"><strong id="interior-name"></strong><button type="button" class="link" id="interior-remove">Remove</button></div>
+				<p class="note" id="interior-about"></p>
+				<label class="row"><span class="lbl">Starts on page</span><input type="number" name="first" min="1" step="1"></label>
+				<button type="button" class="link" id="interior-fit" hidden></button>
+			</div>
+			<ol class="layouts" id="layouts"></ol>
+			<label class="check" id="filler-row"><input type="checkbox" name="filler"> Leave the other pages blank</label>
+			<button type="button" class="link" id="pages-save">Save the open pages as images</button>
+			<p class="note">The interior’s PDF, as pages or spreads, with or without bleed and marks; or images of pages or spreads, laid on the page their name ends with (spread-130.jpg), or on the open book where you drop them. They stay in this browser.</p>
+		</section>
+
+		<section>
 			<h2>Binding</h2>
 			<div class="row"><span class="lbl" id="l-format">Format</span>
 				<div class="seg" role="radiogroup" aria-labelledby="l-format">
