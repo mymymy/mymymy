@@ -710,6 +710,7 @@ const pagesIn = b => 2 * leavesOf(b);
 async function addLayouts(list, onPage = null) {
   const b = state.book, all = [...list], pdf = all.find(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)), images = all.filter(f => f.type.startsWith('image/'));
   let show = null;
+  const first = !b.interior && !b.layouts.length;
   if (!pdf && !images.length) return status('Page layouts can be a PDF, or images.');
   if (pdf) {
     status(`Reading ${pdf.name}…`);
@@ -736,6 +737,7 @@ async function addLayouts(list, onPage = null) {
     next = next == null ? null : page + (spread ? 2 : 1);
   }
   b.layouts.sort((x, y) => x.page - y.page);
+  if (first && show != null) b.filler = false; // real pages among dummy text look odd: the rest go blank
   forgetUnused();
   if (b !== state.book) return;
   syncLayouts();

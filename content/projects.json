@@ -292,7 +292,13 @@
           250,
           34.5
         ],
-        "coverSrc": "/images/penguin-classics-book/front.jpg"
+        "coverSrc": "/images/penguin-classics-book/front.jpg",
+        "layouts": [
+          { "page": 12, "spread": true, "src": "/images/penguin-classics-book/pages-012.jpg" },
+          { "page": 130, "spread": true, "src": "/images/penguin-classics-book/pages-130.jpg" },
+          { "page": 188, "spread": true, "src": "/images/penguin-classics-book/pages-188.jpg" }
+        ],
+        "filler": false
       }
     },
     {
